@@ -45,6 +45,13 @@
 //!   keeps the prompt, the finished steps and the text written so far, ready to be continued.
 //! - **Broken streams are errors**: a stream the provider closes before the answer is complete now ends with
 //!   a transient `AgentError::Llm`; before, the model was silently asked again.
+//! - **Newer prices for budgets**: the `budget` feature uses `llm-budget` 0.11.
+//!
+//! **Breaking changes**: with the `budget` feature, `agentai::llm_budget` is version 0.11, where `ModelPrice`
+//! has a new field. Read the
+//! [CHANGELOG](https://github.com/AdamStrojek/rust-agentai/blob/master/CHANGELOG.md) and the
+//! [migration guide](https://github.com/AdamStrojek/rust-agentai/blob/master/MIGRATION.md#075--076-unreleased)
+//! before upgrading.
 //!
 //! #### 0.7.5 - The final answer keeps its thinking
 //!

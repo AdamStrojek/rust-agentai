@@ -1916,16 +1916,12 @@ fn budget_agent(llm: &MockLlm, limit_usd: f64) -> (Agent, Arc<llm_budget::AgentB
             .unwrap(),
     );
     let mut prices = llm_budget::PriceTable::new();
-    prices.insert(llm_budget::ModelPrice {
-        model: "m".to_string(),
-        provider: "openai".to_string(),
-        input_per_million: 1_000_000.0,
-        output_per_million: 2_000_000.0,
-        cache_read_per_million: None,
-        cache_write_per_million: None,
-        max_input_tokens: None,
-        checked: None,
-    });
+    prices.insert(llm_budget::ModelPrice::new(
+        "m",
+        "openai",
+        1_000_000.0,
+        2_000_000.0,
+    ));
     let agent = llm
         .agent()
         .with_budget(budget.clone())
@@ -1969,6 +1965,31 @@ async fn budget_is_charged_for_every_model_call() {
     assert_eq!(budget.spent_usd(), 12.0);
     // The check before each call (`reserve(0.0)`) leaves nothing reserved behind
     assert_eq!(budget.reserved_usd(), 0.0);
+}
+
+#[cfg(feature = "budget")]
+#[tokio::test]
+async fn cached_tokens_without_a_cache_price_are_charged_as_input() {
+    let body = json!({
+        "id": "1", "object": "chat.completion", "created": 0, "model": "m",
+        "choices": [{
+            "index": 0,
+            "message": { "role": "assistant", "content": "done" },
+            "finish_reason": "stop"
+        }],
+        "usage": {
+            "prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6,
+            "prompt_tokens_details": { "cached_tokens": 4 }
+        }
+    });
+    let llm = MockLlm::start(vec![(200, body.to_string())]).await;
+    let (agent, budget) = budget_agent(&llm, 100.0);
+
+    let result: AgentResult<String> = agent.run("question").await.unwrap();
+
+    assert_eq!(result.usage.cached_input_tokens, 4);
+    assert_eq!(result.cost_usd, Some(7.0));
+    assert_eq!(budget.spent_usd(), 7.0);
 }
 
 #[cfg(feature = "budget")]

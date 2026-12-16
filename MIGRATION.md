@@ -7,6 +7,7 @@ skip releases, apply the sections one after another, starting with the oldest.
 The [CHANGELOG](CHANGELOG.md) lists every change; this guide covers only the ones that need changes
 in your code.
 
+- [0.7.5 → 0.7.6 (unreleased)](#075--076-unreleased)
 - [0.7.3 → 0.7.4 (2026-11-19)](#073--074-2026-11-19)
 - [0.7.1 → 0.7.2 (2026-11-19)](#071--072-2026-11-19)
 - [0.7.0 → 0.7.1 (2026-11-18)](#070--071-2026-11-18)
@@ -15,6 +16,34 @@ in your code.
 - [0.3.1 → 0.4.0 (2026-10-26)](#031--040-2026-10-26)
 - [0.2.0 → 0.3.0 (2026-10-22)](#020--030-2026-10-22)
 - [0.1.5 → 0.2.0 (2026-10-20)](#015--020-2026-10-20)
+
+## 0.7.5 → 0.7.6 (unreleased)
+
+This change is in `agentai` with the `budget` feature.
+
+### `agentai::llm_budget` is `llm-budget` 0.11
+
+If you depend on `llm-budget` yourself, raise it to 0.11. `ModelPrice` has a new field, so build
+prices for `Agent::with_price_table` with `ModelPrice::new`:
+
+```rust,ignore
+// 0.7.5
+prices.insert(ModelPrice {
+    model: "my-model".into(),
+    provider: "openai".into(),
+    input_per_million: 0.1,
+    output_per_million: 0.2,
+    cache_read_per_million: Some(0.01),
+    cache_write_per_million: None,
+    max_input_tokens: None,
+});
+
+// 0.7.6
+prices.insert(ModelPrice::new("my-model", "openai", 0.1, 0.2).with_cache(Some(0.01), None));
+```
+
+`agentai` still charges cached tokens without their own price as plain input. Calls you make on
+`llm-budget` directly refuse them, and refuse built-in prices older than 90 days; see its changelog.
 
 ## 0.7.3 → 0.7.4 (2026-11-19)
 
