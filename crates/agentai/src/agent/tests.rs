@@ -210,6 +210,161 @@ async fn recoverable_tool_error_lets_the_model_retry() {
     assert!(requests[1].contains("invalid arguments: timezone is unknown"));
 }
 
+/// Tool call reply with these raw arguments, exactly as the model sends them on the wire.
+fn raw_tool_call_reply(raw_arguments: &str) -> (u16, String) {
+    let body = json!({
+        "id": "1", "object": "chat.completion", "created": 0, "model": "m",
+        "choices": [{
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": { "name": "echo", "arguments": raw_arguments }
+                }]
+            },
+            "finish_reason": "tool_calls"
+        }],
+        "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 }
+    });
+    (200, body.to_string())
+}
+
+/// The same as [`raw_tool_call_reply`], streamed.
+fn streamed_raw_tool_call_reply(raw_arguments: &str) -> (u16, String) {
+    sse(vec![
+        sse_chunk(
+            json!({ "role": "assistant", "tool_calls": [{
+                "index": 0, "id": "call_1", "type": "function",
+                "function": { "name": "echo", "arguments": raw_arguments }
+            }]}),
+            None,
+        ),
+        sse_chunk(json!({}), Some("tool_calls")),
+        sse_usage(),
+    ])
+}
+
+/// The arguments of the tool calls the request at `index` sends, as the provider reads them:
+/// OpenAI-compatible APIs carry them as a JSON string that must parse into a JSON object.
+/// `None` is what a provider rejecting the request sees.
+fn sent_tool_call_arguments(llm: &MockLlm, index: usize) -> Vec<Option<Value>> {
+    request_json(llm, index)["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == json!("assistant"))
+        .flat_map(|m| m["tool_calls"].as_array().into_iter().flatten())
+        .map(|call| {
+            call["function"]["arguments"]
+                .as_str()
+                .and_then(|text| serde_json::from_str(text).ok())
+        })
+        .collect()
+}
+
+/// The model sends arguments that are not JSON at all. genai keeps them as a string, and
+/// providers reject the whole request when they go back as one; the request must carry an
+/// object, while the run's messages keep what the model sent.
+#[tokio::test]
+async fn streamed_invalid_tool_call_arguments_are_sent_as_an_object() {
+    let llm = MockLlm::start(vec![
+        streamed_raw_tool_call_reply(r#"{"item": Infinity, "start": 18.7}"#),
+        streamed_text_reply(&["done"]),
+    ])
+    .await;
+    let toolbox = FailingToolBox {
+        make_error: || ToolError::Failed("bad arguments".to_string()),
+    };
+
+    let result: AgentResult<String> = llm
+        .agent()
+        .with_toolbox(toolbox)
+        .run_stream::<String>("question")
+        .await
+        .unwrap()
+        .finish()
+        .await
+        .unwrap();
+
+    assert_eq!(result.answer, "done");
+    assert_eq!(result.iterations, 2);
+    assert_eq!(sent_tool_call_arguments(&llm, 1), [Some(json!({}))]);
+    let call = result
+        .new_messages
+        .iter()
+        .flat_map(|m| &m.parts)
+        .find_map(|part| match part {
+            Part::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        call.arguments,
+        json!(r#"{"item": Infinity, "start": 18.7}"#)
+    );
+}
+
+/// The same in the non-streaming mode. genai's non-streaming parser fails the whole reply
+/// when the arguments do not parse as JSON, so the closest case that reaches us is one
+/// that parses but is not an object.
+#[tokio::test]
+async fn non_object_tool_call_arguments_are_sent_as_an_object() {
+    let llm = MockLlm::start(vec![raw_tool_call_reply("[1, 2]"), text_reply("done")]).await;
+    let toolbox = FailingToolBox {
+        make_error: || ToolError::Failed("bad arguments".to_string()),
+    };
+
+    let result: AgentResult<String> = llm
+        .agent()
+        .with_toolbox(toolbox)
+        .run("question")
+        .await
+        .unwrap();
+
+    assert_eq!(result.answer, "done");
+    assert_eq!(result.iterations, 2);
+    assert_eq!(sent_tool_call_arguments(&llm, 1), [Some(json!({}))]);
+    let call = result
+        .new_messages
+        .iter()
+        .flat_map(|m| &m.parts)
+        .find_map(|part| match part {
+            Part::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(call.arguments, json!([1, 2]));
+}
+
+#[tokio::test]
+async fn tool_calls_from_a_stored_conversation_are_sent_as_objects() {
+    // A conversation stored earlier keeps the arguments the model sent; a string among them
+    // must not poison the next request
+    let llm = MockLlm::start(vec![text_reply("done")]).await;
+    let history = vec![Message::new(
+        Role::Assistant,
+        vec![Part::ToolCall(ToolCall::new(
+            "call_1",
+            "echo",
+            json!(r#"{"item": Infinity}"#),
+        ))],
+    )];
+
+    let result: AgentResult<String> = llm
+        .agent()
+        .with_toolbox(EchoToolBox)
+        .run("question")
+        .with_history(&history)
+        .await
+        .unwrap();
+
+    assert_eq!(result.answer, "done");
+    assert_eq!(sent_tool_call_arguments(&llm, 0), [Some(json!({}))]);
+}
+
 #[tokio::test]
 async fn fatal_tool_error_ends_the_run() {
     let llm = MockLlm::start(vec![tool_call_reply()]).await;
