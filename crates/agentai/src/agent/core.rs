@@ -1,16 +1,17 @@
 //! The agent loop shared by every way of running an agent.
 
+use super::thinking;
 use super::{AgentError, AgentEvent, AgentResult, ChatOptions, LlmError, StopReason, Usage};
 use crate::convert::{FromGenai, messages_into_genai};
 use crate::history::HistoryProcessor;
 use crate::message::{Message, Part, Role, ToolCall, ToolResponse};
 use crate::prompt::Prompt;
-use crate::tool::{DeferredTask, DeferredTaskHandle, ToolBox, ToolOutput, ToolReturn};
+use crate::tool::{DeferredTask, DeferredTaskHandle, Tool, ToolBox, ToolOutput, ToolReturn};
 use async_stream::try_stream;
 use futures_util::{Stream, StreamExt, pin_mut};
 use genai::Client;
 use genai::chat::{ChatMessage, ChatRequest, ChatStreamEvent, JsonSpec, MessageContent, StreamEnd};
-use log::{debug, trace};
+use log::{debug, trace, warn};
 use schemars::{JsonSchema, schema_for};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, from_str, json};
@@ -88,9 +89,10 @@ where
                 .with_capture_reasoning_content(true);
         }
 
+        let is_checked = is_checked_model(&run.client, &run.model).await?;
         // Without processors the history does not change during the run: convert it once
         let processors = std::mem::take(&mut run.history_processors);
-        let genai_history = if processors.is_empty() {
+        let genai_history = if processors.is_empty() && !is_checked {
             messages_into_genai(history.iter().cloned())
         } else {
             Vec::new()
@@ -107,17 +109,38 @@ where
             if let Some(budget) = &run.budget {
                 budget.check()?;
             }
-            let messages = if processors.is_empty() {
+            let tools = match &run.toolbox {
+                Some(toolbox) => Some(toolbox.tools_definitions().map_err(|source| {
+                    AgentError::Tool { tool: String::new(), source }
+                })?),
+                None => None,
+            };
+            let mut stamp = None;
+            let messages = if processors.is_empty() && !is_checked {
                 genai_history
                     .iter()
                     .cloned()
                     .chain(messages_into_genai(new_messages.iter().cloned()))
                     .collect()
             } else {
-                let mut messages: Vec<Message> =
-                    history.iter().chain(&new_messages).cloned().collect();
-                for processor in &processors {
-                    messages = processor.process(messages).await.map_err(AgentError::History)?;
+                let messages = history.iter().chain(&new_messages).cloned().collect();
+                let mut messages = process_history(&processors, messages).await?;
+                if is_checked {
+                    let prepared = thinking::prepare(
+                        &run.system,
+                        tools.as_deref().unwrap_or_default(),
+                        run.chat_options.extra_body.as_ref(),
+                        messages,
+                    );
+                    if iteration == 0 && prepared.stale > 0 {
+                        warn!(
+                            "Thinking of {} answers is not sent: the system prompt, tools or \
+                             earlier messages changed, or it has no stamp",
+                            prepared.stale
+                        );
+                    }
+                    stamp = Some(prepared.stamp);
+                    messages = prepared.messages;
                 }
                 messages_into_genai(messages)
             };
@@ -125,18 +148,11 @@ where
             if !run.system.is_empty() {
                 chat_req = chat_req.with_system(run.system.clone());
             }
-            if let Some(toolbox) = &run.toolbox {
-                let definitions =
-                    toolbox
-                        .tools_definitions()
-                        .map_err(|source| AgentError::Tool {
-                            tool: String::new(),
-                            source,
-                        })?;
-                chat_req = chat_req.with_tools(definitions.into_iter().map(crate::tool::Tool::into_genai));
+            if let Some(tools) = tools {
+                chat_req = chat_req.with_tools(tools.into_iter().map(Tool::into_genai));
             }
 
-            let step = if streaming {
+            let mut step = if streaming {
                 let mut stream = run
                     .client
                     .exec_chat_stream(&run.model, chat_req, Some(&chat_opts))
@@ -158,6 +174,9 @@ where
             } else {
                 exec_step(&run, chat_req, &chat_opts).await?
             };
+            if let Some(stamp) = stamp {
+                step.message = thinking::stamped(step.message, stamp);
+            }
             #[cfg(feature = "budget")]
             if let (Some(budget), Some(cost)) = (&run.budget, cost_usd.as_mut()) {
                 *cost += budget.charge(&step.usage)?;
@@ -239,6 +258,29 @@ where
 
         Err(AgentError::MaxIterationsReached(run.max_iterations))?;
     }
+}
+
+/// Whether stale thinking has to be left out for `model`, see [`thinking`].
+pub(super) async fn is_checked_model(client: &Client, model: &str) -> Result<bool, AgentError> {
+    let target = client
+        .resolve_service_target(model)
+        .await
+        .map_err(|err| AgentError::Llm(LlmError::from_genai(err)))?;
+    Ok(thinking::is_checked(&target.model))
+}
+
+/// Runs the history processors in order.
+pub(super) async fn process_history(
+    processors: &[Arc<dyn HistoryProcessor>],
+    mut messages: Vec<Message>,
+) -> Result<Vec<Message>, AgentError> {
+    for processor in processors {
+        messages = processor
+            .process(messages)
+            .await
+            .map_err(AgentError::History)?;
+    }
+    Ok(messages)
 }
 
 /// Removes terminal deferred task handles and appends one user message with their notifications.

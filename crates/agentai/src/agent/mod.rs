@@ -21,6 +21,7 @@ mod core;
 mod model;
 mod request;
 mod stream;
+mod thinking;
 
 pub use model::{ChatOptions, ReasoningEffort, StopReason, ToolChoice, Usage};
 pub use request::{AgentRequest, AgentResult, Complete, RunOptions, Streaming};

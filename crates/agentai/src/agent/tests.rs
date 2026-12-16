@@ -1,6 +1,6 @@
 use super::*;
 use crate::listener::{EventListener, ListenerError, Printer, RunEvent};
-use crate::message::{Message, Part, ToolCall};
+use crate::message::{Message, Part, Role, ToolCall};
 use crate::tool::{Tool, ToolOutput, ToolResult, ToolReturn};
 use async_trait::async_trait;
 use schemars::JsonSchema;
@@ -2026,4 +2026,242 @@ async fn a_model_without_a_price_fails_before_calling_the_model() {
         "{err:?}"
     );
     assert!(llm.requests().is_empty());
+}
+
+/// Anthropic Messages API reply.
+fn anthropic_reply(content: Value, stop_reason: &str) -> (u16, String) {
+    let body = json!({
+        "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+        "content": content, "stop_reason": stop_reason,
+        "usage": { "input_tokens": 1, "output_tokens": 1 }
+    });
+    (200, body.to_string())
+}
+
+/// Anthropic answer with one signed thinking block.
+fn thinking_answer(signature: &str, text: &str) -> (u16, String) {
+    anthropic_reply(
+        json!([thinking("Let me think.", signature), { "type": "text", "text": text }]),
+        "end_turn",
+    )
+}
+
+fn thinking(text: &str, signature: &str) -> Value {
+    json!({ "type": "thinking", "thinking": text, "signature": signature })
+}
+
+/// Content blocks of type `kind` in all messages of the request at `index`.
+fn sent_blocks(llm: &MockLlm, index: usize, kind: &str) -> Vec<Value> {
+    request_json(llm, index)["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|message| message["content"].as_array().cloned().unwrap_or_default())
+        .filter(|block| block["type"] == kind)
+        .collect()
+}
+
+/// Signatures of the thinking blocks in the request at `index`.
+fn sent_signatures(llm: &MockLlm, index: usize) -> Vec<String> {
+    sent_blocks(llm, index, "thinking")
+        .iter()
+        .map(|block| block["signature"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Runs `prompt` and adds the messages of the run to `history`.
+async fn ask(agent: &Agent, history: &mut Vec<Message>, prompt: &str) {
+    let result: AgentResult<String> = agent.run(prompt).with_history(history).await.unwrap();
+    history.extend(result.new_messages);
+}
+
+#[tokio::test]
+async fn unchanged_agent_sends_the_thinking_back() {
+    let llm = MockLlm::start(vec![
+        thinking_answer("sig-1", "Hello"),
+        thinking_answer("sig-2", "Bye"),
+    ])
+    .await;
+    let mut history = Vec::new();
+
+    ask(&llm.anthropic_agent(), &mut history, "one").await;
+    let saved = serde_json::to_string(&history).unwrap();
+    let mut history = serde_json::from_str(&saved).unwrap();
+    ask(&llm.anthropic_agent(), &mut history, "two").await;
+
+    assert_eq!(sent_signatures(&llm, 1), ["sig-1"]);
+}
+
+#[tokio::test]
+async fn a_new_system_prompt_drops_only_the_older_thinking() {
+    let llm = MockLlm::start(vec![
+        thinking_answer("sig-1", "Hello"),
+        thinking_answer("sig-2", "Bye"),
+        thinking_answer("sig-3", "End"),
+    ])
+    .await;
+    let mut history = Vec::new();
+
+    ask(&llm.anthropic_agent(), &mut history, "one").await;
+    let agent = llm.anthropic_agent().with_system("new");
+    ask(&agent, &mut history, "two").await;
+    ask(&agent, &mut history, "three").await;
+
+    assert!(sent_signatures(&llm, 1).is_empty());
+    assert!(
+        request_json(&llm, 1)["messages"][1]
+            .to_string()
+            .contains("Hello")
+    );
+    assert_eq!(sent_signatures(&llm, 2), ["sig-2"]);
+}
+
+#[tokio::test]
+async fn going_back_to_the_first_prompt_sends_its_thinking_again() {
+    let llm = MockLlm::start(vec![
+        thinking_answer("sig-1", "Hello"),
+        thinking_answer("sig-2", "Bye"),
+        thinking_answer("sig-3", "End"),
+    ])
+    .await;
+    let mut history = Vec::new();
+
+    ask(&llm.anthropic_agent(), &mut history, "one").await;
+    let other = llm.anthropic_agent().with_system("new");
+    ask(&other, &mut history, "two").await;
+    ask(&llm.anthropic_agent(), &mut history, "three").await;
+
+    assert_eq!(sent_signatures(&llm, 2), ["sig-1"]);
+}
+
+/// Anthropic reply that thinks and calls `echo` once per id.
+fn thinking_tool_call(signature: &str, ids: &[&str]) -> (u16, String) {
+    let mut content = vec![thinking("I need a tool.", signature)];
+    content.extend(
+        ids.iter()
+            .map(|id| json!({ "type": "tool_use", "id": id, "name": "echo", "input": {} })),
+    );
+    anthropic_reply(Value::Array(content), "tool_use")
+}
+
+/// Toolbox with the tool `echo` and a description of your choice.
+struct DescribedToolBox(&'static str);
+
+#[async_trait]
+impl ToolBox for DescribedToolBox {
+    fn tools_definitions(&self) -> Result<Vec<Tool>, ToolError> {
+        Ok(vec![Tool::new("echo").with_description(self.0)])
+    }
+
+    async fn call_tool(&self, _call: &ToolCall) -> ToolResult<ToolReturn> {
+        Ok("echoed".into())
+    }
+}
+
+#[tokio::test]
+async fn new_tools_drop_the_thinking_but_not_the_tool_calls() {
+    let llm = MockLlm::start(vec![
+        thinking_tool_call("sig-1", &["call_1"]),
+        thinking_answer("sig-2", "Hello"),
+        thinking_answer("sig-3", "Bye"),
+    ])
+    .await;
+    let mut history = Vec::new();
+
+    let agent = llm
+        .anthropic_agent()
+        .with_toolbox(DescribedToolBox("Echoes"));
+    ask(&agent, &mut history, "one").await;
+    // The thinking of the tool loop still running is sent back
+    assert_eq!(sent_signatures(&llm, 1), ["sig-1"]);
+
+    let agent = agent.with_toolbox(DescribedToolBox("Echoes the text"));
+    ask(&agent, &mut history, "two").await;
+    assert!(sent_signatures(&llm, 2).is_empty());
+    assert_eq!(sent_blocks(&llm, 2, "tool_use").len(), 1);
+    assert_eq!(sent_blocks(&llm, 2, "tool_result").len(), 1);
+}
+
+#[tokio::test]
+async fn a_processor_that_edits_an_old_message_drops_the_thinking_after_it() {
+    let llm = MockLlm::start(vec![
+        thinking_answer("sig-1", "a1"),
+        thinking_answer("sig-2", "a2"),
+        thinking_answer("sig-3", "a3"),
+    ])
+    .await;
+    let mut history = Vec::new();
+
+    ask(&llm.anthropic_agent(), &mut history, "one").await;
+    ask(&llm.anthropic_agent(), &mut history, "two").await;
+    let agent = llm
+        .anthropic_agent()
+        .with_history_processor(|mut messages: Vec<Message>| {
+            messages[2] = Message::user("shortened");
+            messages
+        });
+    ask(&agent, &mut history, "three").await;
+
+    assert_eq!(sent_signatures(&llm, 2), ["sig-1"]);
+}
+
+#[tokio::test]
+async fn thinking_without_a_stamp_is_not_sent_to_claude() {
+    let llm = MockLlm::start(vec![thinking_answer("sig-1", "ok")]).await;
+    let mut history = vec![
+        Message::user("one"),
+        // From an OpenAI-compatible model
+        Message::new(
+            Role::Assistant,
+            vec![Part::Reasoning("hm".into()), Part::Text("unsigned".into())],
+        ),
+        Message::user("two"),
+        // Stored before stamps existed
+        Message::new(
+            Role::Assistant,
+            vec![
+                Part::ReasoningSignature("old".into()),
+                Part::Reasoning("hm".into()),
+                Part::Text("unstamped".into()),
+            ],
+        ),
+    ];
+
+    ask(&llm.anthropic_agent(), &mut history, "three").await;
+
+    assert!(sent_signatures(&llm, 0).is_empty());
+    let messages = request_json(&llm, 0)["messages"].to_string();
+    assert!(messages.contains("unsigned") && messages.contains("unstamped"));
+}
+
+#[tokio::test]
+async fn other_models_get_the_same_request_as_before() {
+    let llm = MockLlm::start(vec![text_reply("ok"), text_reply("ok")]).await;
+    let plain = Message::new(
+        Role::Assistant,
+        vec![
+            Part::ReasoningSignature("sig".into()),
+            Part::Reasoning("hm".into()),
+            Part::Text("answer".into()),
+        ],
+    );
+    let stale = plain
+        .clone()
+        .with_thinking_stamp(Some(crate::ThinkingStamp::new("other", None)));
+
+    for message in [plain, stale] {
+        let history = [Message::user("one"), message];
+        let result: AgentResult<String> =
+            llm.agent().run("two").with_history(&history).await.unwrap();
+        assert!(
+            result
+                .new_messages
+                .iter()
+                .all(|m| m.thinking_stamp().is_none())
+        );
+    }
+
+    let first = request_json(&llm, 0)["messages"].clone();
+    assert!(first.to_string().contains("hm"));
+    assert_eq!(first, request_json(&llm, 1)["messages"]);
 }
