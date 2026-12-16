@@ -172,6 +172,17 @@ fn tool_call_reply() -> (u16, String) {
     (200, body.to_string())
 }
 
+/// Anthropic Messages API reply: one text block, no tool calls.
+fn anthropic_text_reply(text: &str) -> (u16, String) {
+    let body = json!({
+        "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+        "content": [{ "type": "text", "text": text }],
+        "stop_reason": "end_turn",
+        "usage": { "input_tokens": 1, "output_tokens": 1 }
+    });
+    (200, body.to_string())
+}
+
 /// Toolbox with one tool, `echo`, that always fails with the error produced by `make_error`.
 struct FailingToolBox {
     make_error: fn() -> ToolError,
@@ -2687,4 +2698,80 @@ async fn a_refusal_without_an_answer_is_an_error_and_not_asked_again() {
 
     assert!(!error.is_transient());
     assert_eq!(llm.requests().len(), 2);
+}
+#[tokio::test]
+async fn prompt_cache_marks_the_system_and_the_last_message_for_anthropic() {
+    let llm = MockLlm::start(vec![anthropic_text_reply("ok")]).await;
+
+    let result: AgentResult<String> = llm
+        .anthropic_agent()
+        .with_prompt_cache(PromptCache::default())
+        .run("hi")
+        .await
+        .unwrap();
+    assert_eq!(result.answer, "ok");
+
+    let body = request_json(&llm, 0);
+    // The system prompt is a marked system-role message, not a plain string
+    assert_eq!(
+        body["system"][0]["cache_control"],
+        json!({ "type": "ephemeral" }),
+        "system: {}",
+        body["system"]
+    );
+    // The last content block of the last message carries the marker
+    let last_message = body["messages"].as_array().unwrap().last().unwrap();
+    let last_block = last_message["content"].as_array().unwrap().last().unwrap();
+    assert_eq!(last_block["cache_control"], json!({ "type": "ephemeral" }));
+    // The default TTL is serialized without an explicit ttl
+    assert!(!llm.requests()[0].contains("ttl"));
+}
+
+#[tokio::test]
+async fn one_hour_ttl_sets_the_one_hour_breakpoint() {
+    let llm = MockLlm::start(vec![anthropic_text_reply("ok")]).await;
+
+    let _: AgentResult<String> = llm
+        .anthropic_agent()
+        .with_prompt_cache(PromptCache::default().with_ttl(CacheTtl::OneHour))
+        .run("hi")
+        .await
+        .unwrap();
+
+    let body = request_json(&llm, 0);
+    assert_eq!(
+        body["system"][0]["cache_control"],
+        json!({ "type": "ephemeral", "ttl": "1h" }),
+        "system: {}",
+        body["system"]
+    );
+}
+
+#[tokio::test]
+async fn no_prompt_cache_sends_no_cache_control() {
+    let llm = MockLlm::start(vec![anthropic_text_reply("ok")]).await;
+
+    let _: AgentResult<String> = llm.anthropic_agent().run("hi").await.unwrap();
+
+    let body = request_json(&llm, 0);
+    assert!(!llm.requests()[0].contains("cache_control"));
+    // Without caching the system prompt is a plain string, not a message array
+    assert_eq!(body["system"], json!("system"));
+}
+
+#[tokio::test]
+async fn prompt_cache_does_not_change_openai_requests() {
+    let llm = MockLlm::start(vec![text_reply("ok")]).await;
+
+    let result: AgentResult<String> = llm
+        .agent()
+        .with_prompt_cache(PromptCache::default())
+        .run("hi")
+        .await
+        .unwrap();
+    assert_eq!(result.answer, "ok");
+
+    // The OpenAI adapter ignores the markers; nothing extra goes over the wire
+    assert!(!llm.requests()[0].contains("cache_control"));
+    assert!(!llm.requests()[0].contains("prompt_cache_options"));
 }

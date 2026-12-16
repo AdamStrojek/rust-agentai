@@ -1,7 +1,3 @@
-// The placement function is wired into the run loop right after this module lands; until
-// then the lib build sees it as unused. Remove this allow once it is called.
-#![allow(dead_code)]
-
 use genai::chat::{CacheControl, ChatMessage, ChatRequest, ChatRole, ContentPart, MessageContent};
 
 /// Prompt caching for the prompt prefix of every model call.
