@@ -183,6 +183,17 @@ fn anthropic_text_reply(text: &str) -> (u16, String) {
     (200, body.to_string())
 }
 
+/// Anthropic Messages API reply: one `echo` tool call, no text.
+fn anthropic_tool_call_reply() -> (u16, String) {
+    let body = json!({
+        "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+        "content": [{ "type": "tool_use", "id": "call_1", "name": "echo", "input": {} }],
+        "stop_reason": "tool_use",
+        "usage": { "input_tokens": 1, "output_tokens": 1 }
+    });
+    (200, body.to_string())
+}
+
 /// Toolbox with one tool, `echo`, that always fails with the error produced by `make_error`.
 struct FailingToolBox {
     make_error: fn() -> ToolError,
@@ -817,6 +828,79 @@ fn anthropic_stream(blocks: &[Value], stop_reason: &str) -> (u16, String) {
         })
         .collect();
     (200, body)
+}
+
+/// Anthropic SSE body from typed events, the shape the Anthropic API streams.
+fn anthropic_sse(events: Vec<(&str, Value)>) -> (u16, String) {
+    let mut body = String::new();
+    for (event, data) in events {
+        body.push_str(&format!("event: {event}\ndata: {data}\n\n"));
+    }
+    (200, body)
+}
+
+fn anthropic_sse_message_start() -> (&'static str, Value) {
+    (
+        "message_start",
+        json!({ "type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "m", "content": [],
+            "usage": { "input_tokens": 1, "output_tokens": 1 }
+        }}),
+    )
+}
+
+/// Anthropic SSE reply: one `echo` tool call, streamed as Anthropic streams tools.
+fn anthropic_streamed_tool_call_reply() -> (u16, String) {
+    anthropic_sse(vec![
+        anthropic_sse_message_start(),
+        (
+            "content_block_start",
+            json!({ "type": "content_block_start", "index": 0,
+                "content_block": { "type": "tool_use", "id": "call_1", "name": "echo", "input": {} } }),
+        ),
+        (
+            "content_block_delta",
+            json!({ "type": "content_block_delta", "index": 0,
+                "delta": { "type": "input_json_delta", "partial_json": "{}" } }),
+        ),
+        (
+            "content_block_stop",
+            json!({ "type": "content_block_stop", "index": 0 }),
+        ),
+        (
+            "message_delta",
+            json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" },
+                "usage": { "output_tokens": 1 } }),
+        ),
+        ("message_stop", json!({ "type": "message_stop" })),
+    ])
+}
+
+/// Anthropic SSE reply: one text block, no tool calls.
+fn anthropic_streamed_text_reply(text: &str) -> (u16, String) {
+    anthropic_sse(vec![
+        anthropic_sse_message_start(),
+        (
+            "content_block_start",
+            json!({ "type": "content_block_start", "index": 0,
+                "content_block": { "type": "text", "text": "" } }),
+        ),
+        (
+            "content_block_delta",
+            json!({ "type": "content_block_delta", "index": 0,
+                "delta": { "type": "text_delta", "text": text } }),
+        ),
+        (
+            "content_block_stop",
+            json!({ "type": "content_block_stop", "index": 0 }),
+        ),
+        (
+            "message_delta",
+            json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" },
+                "usage": { "output_tokens": 1 } }),
+        ),
+        ("message_stop", json!({ "type": "message_stop" })),
+    ])
 }
 
 #[tokio::test]
@@ -2774,4 +2858,122 @@ async fn prompt_cache_does_not_change_openai_requests() {
     // The OpenAI adapter ignores the markers; nothing extra goes over the wire
     assert!(!llm.requests()[0].contains("cache_control"));
     assert!(!llm.requests()[0].contains("prompt_cache_options"));
+}
+
+#[tokio::test]
+async fn prompt_cache_marks_every_iteration_of_a_tool_loop() {
+    let llm = MockLlm::start(vec![
+        anthropic_tool_call_reply(),
+        anthropic_text_reply("done"),
+    ])
+    .await;
+
+    let result: AgentResult<String> = llm
+        .anthropic_agent()
+        .with_toolbox(EchoToolBox)
+        .with_prompt_cache(PromptCache::default())
+        .run("question")
+        .await
+        .unwrap();
+    assert_eq!(result.answer, "done");
+
+    let bodies = llm.requests();
+    assert_eq!(bodies.len(), 2);
+    for (index, recorded) in bodies.iter().enumerate() {
+        let body: Value = serde_json::from_str(recorded).unwrap();
+        // The static prefix marker is on the system message of every request
+        assert_eq!(
+            body["system"][0]["cache_control"],
+            json!({ "type": "ephemeral" }),
+            "request {index}: {}",
+            body["system"]
+        );
+        // The marker of the last message is present in every request and moves forward:
+        // onto the user prompt of iteration 1, onto the tool result of iteration 2
+        let messages = body["messages"].as_array().unwrap();
+        let last_block = messages.last().unwrap()["content"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(
+            last_block["cache_control"],
+            json!({ "type": "ephemeral" }),
+            "request {index}"
+        );
+        // Anthropic answers 400 when a request exceeds four breakpoints
+        assert!(body.to_string().matches("\"cache_control\"").count() <= 4);
+    }
+}
+
+#[tokio::test]
+async fn per_run_prompt_cache_overrides_the_agent_and_survives_chat_options() {
+    let llm = MockLlm::start(vec![anthropic_text_reply("ok")]).await;
+
+    let result: AgentResult<String> = llm
+        .anthropic_agent()
+        .run("hi")
+        .with_prompt_cache(PromptCache::default())
+        .with_chat_options(ChatOptions::default().with_temperature(0.5))
+        .await
+        .unwrap();
+    assert_eq!(result.answer, "ok");
+
+    let body = request_json(&llm, 0);
+    // The per-run cache setting applies although the agent has none
+    assert_eq!(
+        body["system"][0]["cache_control"],
+        json!({ "type": "ephemeral" }),
+        "system: {}",
+        body["system"]
+    );
+    // Caching is a separate setting from ChatOptions: the temperature still goes out
+    assert_eq!(body["temperature"], json!(0.5));
+}
+
+#[tokio::test]
+async fn streamed_run_marks_every_call() {
+    let llm = MockLlm::start(vec![
+        anthropic_streamed_tool_call_reply(),
+        anthropic_streamed_text_reply("done"),
+    ])
+    .await;
+
+    let result: AgentResult<String> = llm
+        .anthropic_agent()
+        .with_toolbox(EchoToolBox)
+        .with_prompt_cache(PromptCache::default())
+        .run_stream::<String>("question")
+        .await
+        .unwrap()
+        .finish()
+        .await
+        .unwrap();
+    assert_eq!(result.answer, "done");
+
+    // The streamed tool loop makes both calls, and both carry the markers like the
+    // non-streaming run does
+    let bodies = llm.requests();
+    assert_eq!(bodies.len(), 2);
+    for (index, recorded) in bodies.iter().enumerate() {
+        let body: Value = serde_json::from_str(recorded).unwrap();
+        assert_eq!(
+            body["system"][0]["cache_control"],
+            json!({ "type": "ephemeral" }),
+            "request {index}: {}",
+            body["system"]
+        );
+        let messages = body["messages"].as_array().unwrap();
+        let last_block = messages.last().unwrap()["content"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(
+            last_block["cache_control"],
+            json!({ "type": "ephemeral" }),
+            "request {index}"
+        );
+        assert!(body.to_string().matches("\"cache_control\"").count() <= 4);
+    }
 }

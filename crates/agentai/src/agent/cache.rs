@@ -166,11 +166,13 @@ fn is_boundary(message: &ChatMessage) -> bool {
 
 /// True when the last content part of the message can carry a marker: genai puts the
 /// marker on the last part, and Anthropic rejects `cache_control` on thinking blocks,
-/// thought signatures and empty text blocks.
+/// thought signatures and empty text blocks. Tool results can carry it, so the marker
+/// moves forward with every iteration of the tool loop.
 fn can_carry(message: &ChatMessage) -> bool {
     match message.content.parts().last() {
         Some(ContentPart::Text(text)) => !text.is_empty(),
         Some(ContentPart::Binary(_)) => true,
+        Some(ContentPart::ToolResponse(_)) => true,
         _ => false,
     }
 }
@@ -344,6 +346,65 @@ mod tests {
         assert!(chat_req.messages.is_empty());
         assert_eq!(chat_req.system, None);
         assert!(chat_req.tools.is_none());
+    }
+
+    #[test]
+    fn pruning_keeps_the_previous_request_prefix_sent_unchanged() {
+        use crate::convert::messages_into_genai;
+        use crate::history::HistoryPruning;
+        use crate::message::{Media, Message, Part, Role};
+
+        // A finished first turn whose user message carries an image, then an unfinished turn
+        let image = Media::from_base64("image/png", "aGk=").with_name("cat.png");
+        let messages = vec![
+            Message::new(
+                Role::User,
+                vec![Part::Text("look".into()), Part::Media(image)],
+            ),
+            Message::assistant("It's a cat."),
+            Message::user("and now?"),
+        ];
+
+        // The genai request the agent would send for these messages, with the markers
+        let request = |messages: &[Message]| {
+            let mut chat_req =
+                ChatRequest::from_messages(messages_into_genai(messages.iter().cloned()));
+            apply_cache_breakpoints(&mut chat_req, "", &PromptCache::default(), true);
+            chat_req
+        };
+
+        let unpruned = request(&messages);
+        let pruned_messages = HistoryPruning::default().with_media(true).prune(&messages);
+        // Pruning replaces the image with a placeholder, the turn's text stays
+        assert_eq!(
+            pruned_messages[0].parts,
+            vec![
+                Part::Text("look".into()),
+                Part::Text("[omitted image/png: cat.png]".into()),
+            ]
+        );
+        let pruned = request(&pruned_messages);
+
+        // The text of the marked boundary message: the finished turn is a breakpoint in
+        // both requests and pruning left it untouched, so the prefix written by the earlier
+        // run is read back byte-identically
+        let boundary = |chat_req: &ChatRequest| {
+            chat_req
+                .messages
+                .iter()
+                .filter(|message| {
+                    message.role == ChatRole::Assistant
+                        && message
+                            .options
+                            .as_ref()
+                            .and_then(|options| options.cache_control.as_ref())
+                            .is_some()
+                })
+                .map(|message| message.content.first_text().map(str::to_string))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(boundary(&unpruned), vec![Some("It's a cat.".to_string())]);
+        assert_eq!(boundary(&unpruned), boundary(&pruned));
     }
 
     #[test]
