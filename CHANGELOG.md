@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.7](https://github.com/AdamStrojek/rust-agentai/compare/agentai-v0.7.6...agentai-v0.7.7) - 2026-12-16
+
+### New features
+- *(agent)* opt-in prompt caching for runs ([#113](https://github.com/AdamStrojek/rust-agentai/pull/113)) (by @AdamStrojek)
+
+### Fixes
+- *(tools)* tool call arguments that are not a JSON object no longer break runs ([#114](https://github.com/AdamStrojek/rust-agentai/pull/114)) (by @AdamStrojek)
+
+### Contributors
+
+* @AdamStrojek
+
 ## [0.7.6](https://github.com/AdamStrojek/rust-agentai/compare/agentai-v0.7.5...agentai-v0.7.6) - 2026-12-16
 
 ### Breaking changes
