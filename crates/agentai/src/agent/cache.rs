@@ -6,7 +6,7 @@ use genai::chat::{CacheControl, ChatMessage, ChatRequest, ChatRole, ContentPart,
 /// provider can reuse the unchanged prefix of the prompt (tools, system prompt and the
 /// growing history) across the iterations of the tool loop and across runs, at a fraction
 /// of the price and latency. The markers are added only to the request built for a call;
-/// your [`Message`](crate::Message) history and [`AgentResult::new_messages`]
+/// your [`Message`](crate::Message) history and [`AgentResult::new_messages`](crate::AgentResult::new_messages)
 /// ([`AgentResult`](crate::AgentResult)) stay free of them.
 ///
 /// Caching is off unless you set a [`PromptCache`] on the agent or on a run with
@@ -129,6 +129,8 @@ pub(super) fn apply_cache_breakpoints(
         .filter(|(_, message)| is_boundary(message))
         .map(|(index, _)| index)
         .collect();
+    // The inserted system message may also be picked as the last-message candidate;
+    // re-marking it with the same TTL is idempotent, the `placed` counter is conservative.
     let candidates = [
         Some(chat_req.messages.len() - 1),
         boundaries.last().copied(),
