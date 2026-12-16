@@ -2,7 +2,7 @@
 //!
 //! The conversation history is a `Vec<Message>` that you own. Pass it to a run with
 //! `AgentRequest::with_history` in `agentai` and append `AgentResult::new_messages` to it to
-//! continue the conversation.
+//! continue the conversation, or let `agentai::Conversation` do it.
 //!
 //! Messages implement `Serialize` and `Deserialize` with a format defined by this crate, so a
 //! stored history keeps working when the LLM client used inside `agentai` changes.

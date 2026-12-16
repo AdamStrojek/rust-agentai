@@ -157,9 +157,9 @@ impl Message {
     /// Only remove it from finished turns: during a tool loop, Anthropic and Gemini need the
     /// reasoning back unchanged.
     ///
-    /// Anthropic also rejects a stored history whose thinking was created with another system
-    /// prompt or other tools. After changing them, remove the reasoning once and save the
-    /// history again:
+    /// The agent of `agentai` already leaves out thinking that a Claude model would not accept any
+    /// more, for example after a new system prompt. Use this to delete the reasoning from a
+    /// stored history for good:
     ///
     /// ```rust
     /// # use agentai_core::message::Message;

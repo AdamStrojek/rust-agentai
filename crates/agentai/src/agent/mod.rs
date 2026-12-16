@@ -168,9 +168,10 @@ pub const DEFAULT_MAX_ITERATIONS: usize = 5;
 ///
 /// An agent is configuration only: the LLM client, the system prompt, the default model and
 /// toolbox, how many model calls one run may make, and the [`ChatOptions`] sent with every
-/// request. It does not keep the conversation. You own the history, pass it to
-/// [`AgentRequest::with_history`] and append [`AgentResult::new_messages`] to it, so one agent can
-/// serve many conversations at once. Cloning an agent is cheap.
+/// request. It does not keep the conversation. You own it, as a [`Conversation`] passed to
+/// [`AgentRequest::with_conversation`] or as plain messages passed to
+/// [`AgentRequest::with_history`], so one agent can serve many conversations at once. Cloning an
+/// agent is cheap.
 ///
 /// ```no_run
 /// use agentai::{Agent, ChatOptions, ReasoningEffort};
@@ -324,9 +325,10 @@ impl Agent {
 
     /// Sets the system prompt sent with every request. An empty system prompt is not sent.
     ///
-    /// Anthropic rejects a history whose thinking was created with another system prompt:
-    /// after changing it, remove the reasoning from stored histories once with
-    /// [`Message::without_reasoning`](crate::Message::without_reasoning).
+    /// Stored conversations go on working with a new system prompt. Claude models do not accept
+    /// thinking created with another one, so the agent leaves it out of the request; see
+    /// [`check_conversation`](Agent::check_conversation). Put values that change on every turn,
+    /// for example the time, in the user message instead.
     pub fn with_system(mut self, system: impl Into<String>) -> Self {
         self.system = system.into().trim().to_string();
         self
@@ -487,18 +489,24 @@ impl Agent {
     /// streams the run instead.
     ///
     /// ```no_run
-    /// use agentai::{Agent, Message, AgentResult};
+    /// use agentai::{Agent, AgentResult, Conversation};
     ///
     /// # async fn example(agent: Agent) -> Result<(), agentai::AgentError> {
-    /// let mut history: Vec<Message> = Vec::new();
+    /// let mut conversation = Conversation::default();
     ///
-    /// let result: AgentResult<String> = agent.run("Why is the sky blue?").with_history(&history).await?;
+    /// let result: AgentResult<String> = agent
+    ///     .run("Why is the sky blue?")
+    ///     .with_conversation(&conversation)
+    ///     .await?;
     /// println!("{}", result.answer);
-    /// history.extend(result.new_messages);
+    /// conversation.append(&result);
     ///
-    /// let result: AgentResult<String> = agent.run("And why is it red at sunset?").with_history(&history).await?;
+    /// let result: AgentResult<String> = agent
+    ///     .run("And why is it red at sunset?")
+    ///     .with_conversation(&conversation)
+    ///     .await?;
     /// println!("{}", result.answer);
-    /// history.extend(result.new_messages);
+    /// conversation.append(&result);
     /// # Ok(())
     /// # }
     /// ```

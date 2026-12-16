@@ -2,7 +2,7 @@
 
 > `agentai` is a Rust library for building LLM agents on top of the `genai` crate. An `Agent` holds a model configuration, calls the model with the conversation history you pass in, runs tools the model asks for, and deserializes the final answer into any Rust type that implements `serde::Deserialize` and `schemars::JsonSchema`. Runs can be awaited or streamed; you own the history.
 
-This guide was written for `agentai` 0.7.5 (schemars 1.x, Rust 1.88+). The crate is pre-1.0 and its API changes between releases, so compare with the version in your `Cargo.toml` and with the CHANGELOG before relying on it.
+This guide was written for `agentai` 0.7.6 (schemars 1.x, Rust 1.88+). The crate is pre-1.0 and its API changes between releases, so compare with the version in your `Cargo.toml` and with the CHANGELOG before relying on it.
 
 ## Installation
 
@@ -101,7 +101,7 @@ impl Agent {
 
 Both return the same `AgentRequest` builder with the same methods; only the result of `.await` differs (it implements `IntoFuture`, the future is `Send + 'static`). Nothing is sent before it is awaited. Builder methods:
 
-- `.with_history(&history)`: the conversation so far, as `&[Message]`. Default: empty.
+- `.with_conversation(&conversation)` or `.with_history(&history)`: the conversation so far, as a `Conversation` or `&[Message]`; the last call wins. Default: empty.
 - `.with_model(name)`, `.with_toolbox(toolbox)`, `.with_toolbox_arc(arc)`, `.with_max_iterations(n)`, `.with_chat_options(options)`: replace the agent's setting for this run only.
 - `.with_options(RunOptions)`: apply a reusable set of overrides (`RunOptions::default().with_model(..).with_max_iterations(..)`, fields left `None` keep the agent's setting).
 
@@ -132,7 +132,7 @@ pub struct AgentResult<D> {
 Complete program:
 
 ```rust
-use agentai::{Agent, Message, AgentResult};
+use agentai::{Agent, AgentResult, Conversation};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -141,14 +141,14 @@ async fn main() -> anyhow::Result<()> {
 
     let agent = Agent::new(&model, "You are a useful assistant")?;
 
-    let mut history: Vec<Message> = Vec::new();
-    let result: AgentResult<String> = agent.run("Why is the sky blue?").with_history(&history).await?;
+    let mut conversation = Conversation::default();
+    let result: AgentResult<String> = agent.run("Why is the sky blue?").with_conversation(&conversation).await?;
     println!("{}", result.answer);
-    history.extend(result.new_messages);
+    conversation.append(&result);
 
-    let result: AgentResult<String> = agent.run("Say it in one sentence.").with_history(&history).await?;
+    let result: AgentResult<String> = agent.run("Say it in one sentence.").with_conversation(&conversation).await?;
     println!("{}", result.answer);
-    history.extend(result.new_messages);
+    conversation.append(&result);
     Ok(())
 }
 ```
@@ -180,8 +180,10 @@ You own the conversation history; the agent never stores it.
 - `result.new_messages` holds only the messages of this run, in order: your prompt, the assistant messages with tool calls, the tool results and the final answer. Assistant messages, the final answer included, keep the model's reasoning with its signatures (`Part::ReasoningSignature`, `Part::Reasoning`), so Anthropic gets its thinking back; `result.reasoning_content` is the same text, do not add it to the history again. Append them to continue: `history.extend(result.new_messages)`. This matches `new_messages()` in pydantic-ai.
 - The system prompt is not in the history: the agent sends its own with every request. Do not put a system message in the history. The same history can therefore be used with a different agent.
 - History processors: `agent.with_history_processor(p)` (repeatable, run in order; `with_history_processor_arc` for an `Arc<dyn HistoryProcessor>`) changes the messages right before every model call: it gets the history followed by the run's messages so far and returns the ones to send. Only the request changes: your history and `new_messages` keep everything. Implement `HistoryProcessor` (`#[async_trait]`, `async fn process(&self, Vec<Message>) -> Result<Vec<Message>, HistoryError>`; an error stops the run with `AgentError::History`) or pass a closure `Fn(Vec<Message>) -> Vec<Message>`. Keep tool calls with their results and the reasoning of an unfinished tool loop, and return the same output for the same input so prompt caching keeps working. The ready-made `HistoryPruning::default().with_media(true).with_reasoning(true)` works only on finished turns (up to the last assistant message without tool calls): `media` replaces `Part::Media` in user messages and tool results with text such as `[omitted image/png: cat.png]` (tools that return files should give an ID to get them again, like `read_media`), `reasoning` drops `Reasoning`, `ReasoningSignature`, `ProviderData` and tool call signatures. `HistoryPruning::prune(&history)`, `Message::without_media()` and `Message::without_reasoning()` (`agentai::history`) do the same by hand.
-- Changed system prompt or tools: Anthropic rejects a history whose thinking blocks were created under the old ones (400 "bound to a different conversation"). Clean a stored history once and save it: `history.into_iter().map(Message::without_reasoning).filter(|m| !m.parts.is_empty()).collect()`. `HistoryPruning` with only `media` also drops the reasoning that follows replaced media in the same turn, for the same reason.
-- A failed or cancelled run (an error, or a dropped stream) leaves your history unchanged and never leaves a tool call without a result. You can retry with the same history.
+- `Conversation { messages: Vec<Message>, usage: Usage }` keeps both for you (`Default`, `Clone`, `PartialEq`, `Serialize`, `Deserialize`, `From<Vec<Message>>`): `agent.run(prompt).with_conversation(&conversation).await?` (the same as `with_history(&conversation.messages)`), then `conversation.append(&result)`. Store it with `serde_json::to_string(&conversation)`.
+- Changed system prompt, tools or earlier messages: Claude models accept a thinking block only after exactly what came before it (else 400 "bound to a different conversation"). The agent handles it, with `with_history` too: it sets a `ThinkingStamp` (hashes, `message.thinking_stamp()`) on answers with signed thinking, and before each call to a Claude model (Anthropic, Vertex, Bedrock; not OpenRouter) leaves out the thinking that does not fit any more. Only the request changes. Thinking without a stamp (stored before 0.7.6, or in messages rebuilt from parts) is not sent to these models. A system prompt that changes every turn loses the thinking every turn: put the time and similar values in the user message.
+- `agent.check_conversation(&conversation, &RunOptions::default()).await?` returns `ConversationCheck { valid, stale }` (answers whose thinking would be sent / left out, `.is_clean()`) without calling the model; the history processors run. Pass the `RunOptions` of the run when it overrides the model, toolbox or chat options.
+- A failed or cancelled run (an error, or a dropped stream) leaves your history unchanged. You can retry with the same history, or keep what a streamed run produced: take `let progress = stream.progress();` (`RunProgress`, cheap clone) before reading the stream, and afterwards `conversation.append_interrupted(&progress)` (or use `progress.new_messages()` and `progress.usage()`). It holds the prompt, the finished steps, and the text of the unfinished answer without its thinking; tool calls without a result get one that says they were interrupted or not executed. Continue with a new prompt such as "go on". Call either `append` or `append_interrupted` for a run, not both.
 - `Message { role: Role, parts: Vec<Part> }` is an `agentai` type with its own stable JSON format (`Serialize`/`Deserialize`, `Clone`, `PartialEq`), so you can persist, trim or summarize the history however you want and it keeps working across `agentai` upgrades. `Role` is `User`, `Assistant` or `Tool`. `Part` is `Text`, `ToolCall(ToolCall { id, name, arguments })`, `ToolResponse(ToolResponse { call_id, name, content })` (`content: Vec<Part>` with text and media; `.text()` joins the text), `Reasoning`, `ReasoningSignature`, `Media(Media)` or `ProviderData(ProviderData)`; keep signatures and provider data as they are, providers need them back to continue a conversation with reasoning. Build messages with `Message::user(text)`, `Message::assistant(text)` or `Message::new(role, parts)`; `Message::deferred_task_notifications(lines)` combines notification lines into one user message. Read them with `message.text()` and `message.tool_calls()`. Reset it with `history.clear()`. When trimming, keep an assistant message with tool calls together with its tool results.
 
 ### Streaming
@@ -210,6 +212,7 @@ while let Some(event) = stream.next().await {
 - Text the model writes before it asks for tools is also streamed as `TextDelta`, so not every delta belongs to the final answer. Use `result.answer` for the final answer.
 - Structured output streams too: the deltas are pieces of the JSON, and the answer is parsed at the end.
 - `stream.finish().await` reads the remaining events and returns the `AgentResult`.
+- `stream.progress()` is a handle to the messages so far, to keep a run that is stopped or fails (see History).
 - `stream.print_to(out).await` writes the run to any `std::io::Write` (`std::io::stdout()`, `std::io::stderr()`, a `File`, a `Vec<u8>`) as it arrives and returns the `AgentResult`: the text as it is streamed, each tool call on its own line (`[tool call] name(args)`), the writer flushed after every piece. `print_to_async(out)` does the same for a `futures::io::AsyncWrite` (runtime-neutral: smol, async-std, ...) and `print_to_tokio(out)` for a `tokio::io::AsyncWrite` (feature `tokio`, on by default).
 - These are shortcuts for `stream.listen(listener)` / `stream.listen_async(listener)` with an `agentai::listener::Printer`. Build the printer yourself to choose what is written besides the text (defaults: tool calls on, tool results and reasoning off): `stream.listen(Printer::new(std::io::stderr()).with_tool_results(true).with_reasoning(true)).await?`; `Printer::tokio(out)` for a tokio writer.
 - `agentai::listener::EventListener` (`fn on_event(&mut self, event: &RunEvent<'_>) -> Result<(), ListenerError>`) and `AsyncEventListener` (async, `#[async_trait]`) let you show a run anywhere else, for example in a GUI. `RunEvent<'a>` borrows the event and does not depend on the answer type: `TextDelta(&str)`, `ReasoningDelta(&str)`, `ToolCall(&ToolCall)`, `ToolResult { call_id, tool, content, is_error }`, `Finished { new_messages, usage, stop_reason, iterations }`. A listener error (`ListenerError = Box<dyn Error + Send + Sync>`, including a failed write) stops the run with `AgentError::Listener`.

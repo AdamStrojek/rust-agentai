@@ -24,9 +24,25 @@
 //! - **Video generation**: The [`agentai-video`](https://docs.rs/agentai-video) crate submits video jobs, follows them and downloads the result (comfy-serve, OpenRouter), from text, frames or reference files.
 //! - **Background tools**: A tool can start slow work in the background and answer at once; the agent tells the model when the work is done.
 //! - **Cost and context control**: Cap the dollar cost of runs with a budget, and trim images and reasoning from what is sent to the model with history processors.
-//! - **You own the conversation**: An agent is shareable configuration. You keep the history, decide what to store, trim or persist, and get token usage and the stop reason from every run.
+//! - **You own the conversation**: An agent is shareable configuration. You keep a [`Conversation`](crate::Conversation) you can store and continue, also after you changed the system prompt or tools or stopped a run halfway, and get token usage and the stop reason from every run.
 //!
 //! ## What's New
+//!
+//! #### 0.7.6 - Conversations that survive prompt changes
+//!
+//! - **A conversation you can store**: [`Conversation`](crate::Conversation) keeps the messages and the
+//!   token usage of all runs. Pass it with `.with_conversation(&conversation)`, add the result with
+//!   `conversation.append(&result)` and save it with serde. `with_history` works as before.
+//! - **Change the system prompt or tools at any time**: Claude models reject their earlier thinking after
+//!   such a change (400 "bound to a different conversation"). The agent now leaves out of the request only
+//!   the thinking that does not fit any more, with `with_history` too, so you no longer clean stored
+//!   histories by hand. Your history keeps everything. Thinking stored before 0.7.6 cannot be checked
+//!   and is not sent to Claude models.
+//! - **Know it in advance**: [`Agent::check_conversation`](crate::Agent::check_conversation) tells how many
+//!   answers would lose their thinking, without calling the model.
+//! - **Keep a stopped run**: take [`AgentStream::progress`](crate::AgentStream::progress) before reading a
+//!   stream. When the user stops it or the connection breaks, `conversation.append_interrupted(&progress)`
+//!   keeps the prompt, the finished steps and the text written so far, ready to be continued.
 //!
 //! #### 0.7.5 - The final answer keeps its thinking
 //!
@@ -290,19 +306,22 @@
 //! Here is a basic example of how to create an AI agent using AgentAI:
 //!
 //! ```no_run
-//! use agentai::{Agent, Message, AgentResult};
+//! use agentai::{Agent, AgentResult, Conversation};
 //!
 //! #[tokio::main]
 //! async fn main() -> anyhow::Result<()> {
 //!     let agent = Agent::new("gpt-4o", "You are a useful assistant")?;
 //!
-//!     // The conversation history is yours
-//!     let mut history: Vec<Message> = Vec::new();
+//!     // The conversation is yours: keep it, store it, pass it to the next run
+//!     let mut conversation = Conversation::default();
 //!
-//!     let result: AgentResult<String> = agent.run("Why is the sky blue?").with_history(&history).await?;
+//!     let result: AgentResult<String> = agent
+//!         .run("Why is the sky blue?")
+//!         .with_conversation(&conversation)
+//!         .await?;
 //!     println!("Answer: {}", result.answer);
 //!     // Keep the question and the answer to continue the conversation
-//!     history.extend(result.new_messages);
+//!     conversation.append(&result);
 //!     Ok(())
 //! }
 //! ```

@@ -1,4 +1,4 @@
-use agentai::{Agent, AgentResult, Message};
+use agentai::{Agent, AgentResult, Conversation};
 use anyhow::Result;
 use log::{LevelFilter, info};
 use simplelog::{ColorChoice, Config, TermLogger, TerminalMode};
@@ -22,27 +22,27 @@ async fn main() -> Result<()> {
 
     let agent = Agent::new(&model, SYSTEM)?;
 
-    // The agent does not remember the conversation: you keep the history and pass it to
-    // every run.
-    let mut history: Vec<Message> = Vec::new();
+    // The agent does not remember the conversation: you keep it and pass it to every run. It can
+    // be stored, for example as JSON with `serde_json::to_string(&conversation)`.
+    let mut conversation = Conversation::default();
 
     let question = "Why sky is blue?";
     info!("Question: {}", question);
-    let result: AgentResult<String> = agent.run(question).with_history(&history).await?;
+    let result: AgentResult<String> = agent.run(question).with_conversation(&conversation).await?;
     info!("Answer: {}", result.answer);
-    // Add the question and the answer to the history to continue the conversation
-    history.extend(result.new_messages);
+    // Add the question and the answer to continue the conversation
+    conversation.append(&result);
 
     let question = "Summarize your previous answer in one sentence.";
     info!("Question: {}", question);
-    let result: AgentResult<String> = agent.run(question).with_history(&history).await?;
+    let result: AgentResult<String> = agent.run(question).with_conversation(&conversation).await?;
     info!("Answer: {}", result.answer);
-    history.extend(result.new_messages);
+    conversation.append(&result);
 
     info!(
-        "The history has {} messages, the last run used {:?} tokens",
-        history.len(),
-        result.usage.total_tokens
+        "The conversation has {} messages and used {} tokens",
+        conversation.messages.len(),
+        conversation.usage.total_tokens
     );
 
     Ok(())
