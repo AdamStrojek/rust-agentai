@@ -405,6 +405,7 @@
 extern crate self as agentai;
 
 pub mod agent;
+mod conversation;
 mod convert;
 pub mod listener;
 #[doc(inline)]
@@ -420,6 +421,7 @@ pub mod structured_output;
 
 #[allow(unused_imports)]
 pub use agent::*;
+pub use conversation::{Conversation, ConversationCheck};
 pub use history::{HistoryProcessor, HistoryPruning};
 pub use message::{
     Media, MediaSource, Message, Part, ProviderData, Role, ThinkingStamp, ToolCall, ToolResponse,

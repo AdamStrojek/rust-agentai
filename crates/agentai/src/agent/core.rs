@@ -109,12 +109,7 @@ where
             if let Some(budget) = &run.budget {
                 budget.check()?;
             }
-            let tools = match &run.toolbox {
-                Some(toolbox) => Some(toolbox.tools_definitions().map_err(|source| {
-                    AgentError::Tool { tool: String::new(), source }
-                })?),
-                None => None,
-            };
+            let tools = tool_definitions(run.toolbox.as_ref())?;
             let mut stamp = None;
             let messages = if processors.is_empty() && !is_checked {
                 genai_history
@@ -267,6 +262,19 @@ pub(super) async fn is_checked_model(client: &Client, model: &str) -> Result<boo
         .await
         .map_err(|err| AgentError::Llm(LlmError::from_genai(err)))?;
     Ok(thinking::is_checked(&target.model))
+}
+
+/// Definitions of the tools to send, `None` without a toolbox.
+pub(super) fn tool_definitions(
+    toolbox: Option<&Arc<dyn ToolBox>>,
+) -> Result<Option<Vec<Tool>>, AgentError> {
+    toolbox
+        .map(|toolbox| toolbox.tools_definitions())
+        .transpose()
+        .map_err(|source| AgentError::Tool {
+            tool: String::new(),
+            source,
+        })
 }
 
 /// Runs the history processors in order.

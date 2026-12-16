@@ -1,4 +1,5 @@
 use super::*;
+use crate::Conversation;
 use crate::listener::{EventListener, ListenerError, Printer, RunEvent};
 use crate::message::{Message, Part, Role, ToolCall};
 use crate::tool::{Tool, ToolOutput, ToolResult, ToolReturn};
@@ -2264,4 +2265,96 @@ async fn other_models_get_the_same_request_as_before() {
     let first = request_json(&llm, 0)["messages"].clone();
     assert!(first.to_string().contains("hm"));
     assert_eq!(first, request_json(&llm, 1)["messages"]);
+}
+
+#[tokio::test]
+async fn a_conversation_continues_after_being_saved() {
+    let llm = MockLlm::start(vec![
+        thinking_answer("sig-1", "Hello"),
+        thinking_answer("sig-2", "Bye"),
+    ])
+    .await;
+    let agent = llm.anthropic_agent();
+    let mut conversation = Conversation::default();
+
+    let first: AgentResult<String> = agent
+        .run("one")
+        .with_conversation(&conversation)
+        .await
+        .unwrap();
+    conversation.append(&first);
+    let saved = serde_json::to_string(&conversation).unwrap();
+    let mut conversation: Conversation = serde_json::from_str(&saved).unwrap();
+    let second: AgentResult<String> = agent
+        .run("two")
+        .with_conversation(&conversation)
+        .await
+        .unwrap();
+    conversation.append(&second);
+
+    assert_eq!(sent_signatures(&llm, 1), ["sig-1"]);
+    assert_eq!(conversation.messages.len(), 4);
+    assert_eq!(conversation.usage.input_tokens, 2);
+    assert_eq!(conversation.usage.output_tokens, 2);
+}
+
+#[tokio::test]
+async fn check_conversation_agrees_with_the_request() {
+    let llm = MockLlm::start(vec![
+        thinking_answer("sig-1", "Hello"),
+        thinking_answer("sig-2", "Bye"),
+    ])
+    .await;
+    let agent = llm.anthropic_agent();
+    let mut conversation = Conversation::default();
+    let result: AgentResult<String> = agent.run("one").await.unwrap();
+    conversation.append(&result);
+    let unchanged = RunOptions::default();
+    let new_tools = RunOptions::default().with_toolbox(EchoToolBox);
+
+    let check = agent
+        .check_conversation(&conversation, &unchanged)
+        .await
+        .unwrap();
+    assert_eq!((check.valid, check.stale), (1, 0));
+    assert!(check.is_clean());
+    let check = agent
+        .clone()
+        .with_system("new")
+        .check_conversation(&conversation, &unchanged)
+        .await
+        .unwrap();
+    assert_eq!((check.valid, check.stale), (0, 1));
+    assert!(!check.is_clean());
+    let check = agent
+        .check_conversation(&conversation, &new_tools)
+        .await
+        .unwrap();
+    assert_eq!((check.valid, check.stale), (0, 1));
+    // Checking does not call the model
+    assert_eq!(llm.requests().len(), 1);
+
+    let _: AgentResult<String> = agent
+        .run("two")
+        .with_conversation(&conversation)
+        .with_options(new_tools)
+        .await
+        .unwrap();
+    assert!(sent_signatures(&llm, 1).is_empty());
+}
+
+#[tokio::test]
+async fn check_conversation_is_clean_for_other_models() {
+    let llm = MockLlm::start(vec![thinking_answer("sig-1", "Hello")]).await;
+    let result: AgentResult<String> = llm.anthropic_agent().run("one").await.unwrap();
+    let conversation = Conversation::from(result.new_messages);
+
+    let check = llm
+        .agent()
+        .with_system("new")
+        .check_conversation(&conversation, &RunOptions::default())
+        .await
+        .unwrap();
+
+    assert_eq!((check.valid, check.stale), (1, 0));
 }

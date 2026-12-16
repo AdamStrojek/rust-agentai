@@ -8,6 +8,7 @@
 //!
 //! To read more about tool look into [crate::tool]
 
+use crate::conversation::{Conversation, ConversationCheck};
 use crate::history::{HistoryError, HistoryProcessor};
 use crate::prompt::IntoPrompt;
 use crate::tool::{ToolBox, ToolError};
@@ -555,6 +556,64 @@ impl Agent {
     /// ```
     pub fn run_stream<D>(&self, prompt: impl IntoPrompt) -> AgentRequest<'_, D, Streaming> {
         AgentRequest::new(self, prompt.into_prompt())
+    }
+
+    /// Tells how much of the thinking in `conversation` a run with `options` would still send.
+    ///
+    /// Claude models accept their earlier thinking only after the same system prompt, tools and
+    /// messages. A run leaves the rest out by itself, so you do not have to call this; use it to
+    /// see what changing the agent costs, or to decide whether to start a new conversation.
+    /// For other models nothing is stale.
+    ///
+    /// The model is not called. The history processors run, so one that asks a model for a
+    /// summary does that here too.
+    ///
+    /// ```no_run
+    /// use agentai::{Agent, Conversation, RunOptions};
+    ///
+    /// # async fn example(agent: Agent, conversation: Conversation) -> Result<(), agentai::AgentError> {
+    /// let check = agent.check_conversation(&conversation, &RunOptions::default()).await?;
+    /// if !check.is_clean() {
+    ///     println!("{} answers lose their thinking", check.stale);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`MissingModel`](AgentError::MissingModel), [`Llm`](AgentError::Llm) when the provider of
+    /// the model cannot be resolved, [`History`](AgentError::History) and
+    /// [`Tool`](AgentError::Tool) when a processor or the tool definitions fail.
+    pub async fn check_conversation(
+        &self,
+        conversation: &Conversation,
+        options: &RunOptions,
+    ) -> Result<ConversationCheck, AgentError> {
+        let model = options
+            .model
+            .as_ref()
+            .or(self.model.as_ref())
+            .ok_or(AgentError::MissingModel)?;
+        let is_checked = core::is_checked_model(&self.client, model).await?;
+        let tools = core::tool_definitions(options.toolbox.as_ref().or(self.toolbox.as_ref()))?;
+        let messages =
+            core::process_history(&self.history_processors, conversation.messages.clone()).await?;
+        if !is_checked {
+            let valid = messages
+                .iter()
+                .filter(|m| thinking::has_thinking(m))
+                .count();
+            return Ok(ConversationCheck::new(valid, 0));
+        }
+        let chat_options = options.chat_options.as_ref().unwrap_or(&self.chat_options);
+        let prepared = thinking::prepare(
+            &self.system,
+            tools.as_deref().unwrap_or_default(),
+            chat_options.extra_body.as_ref(),
+            messages,
+        );
+        Ok(ConversationCheck::new(prepared.valid, prepared.stale))
     }
 }
 
