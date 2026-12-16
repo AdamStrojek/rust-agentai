@@ -1912,6 +1912,7 @@ fn budget_agent(llm: &MockLlm, limit_usd: f64) -> (Agent, Arc<llm_budget::AgentB
         cache_read_per_million: None,
         cache_write_per_million: None,
         max_input_tokens: None,
+        checked: None,
     });
     let agent = llm
         .agent()

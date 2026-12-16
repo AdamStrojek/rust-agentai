@@ -53,7 +53,11 @@ impl RunBudget {
 
     /// Books the cost of one model call, even past the limit (the call has been made), and
     /// returns it in USD.
-    pub(super) fn charge(&self, usage: &Usage) -> f64 {
+    ///
+    /// Fails with [`BudgetError::CachePriceMissing`] when the call read from or wrote to the
+    /// prompt cache and the model's price has no rate for that, instead of billing those tokens
+    /// as plain input.
+    pub(super) fn charge(&self, usage: &Usage) -> Result<f64, AgentError> {
         let usage = llm_budget::Usage {
             input_tokens: usage.input_tokens,
             cached_input_tokens: usage.cached_input_tokens,
@@ -63,8 +67,7 @@ impl RunBudget {
         let context = ChargeContext::new()
             .model(self.model.clone())
             .tokens(usage.input_tokens, usage.output_tokens);
-        self.budget
-            .charge_usd_force(self.price.cost_usage(&usage), context)
-            .recorded_usd
+        let cost = self.price.cost_usage(&usage).map_err(AgentError::Budget)?;
+        Ok(self.budget.charge_usd_force(cost, context).recorded_usd)
     }
 }

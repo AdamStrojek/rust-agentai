@@ -160,7 +160,7 @@ where
             };
             #[cfg(feature = "budget")]
             if let (Some(budget), Some(cost)) = (&run.budget, cost_usd.as_mut()) {
-                *cost += budget.charge(&step.usage);
+                *cost += budget.charge(&step.usage)?;
             }
             usage += step.usage;
 
