@@ -102,7 +102,7 @@ impl Agent {
 Both return the same `AgentRequest` builder with the same methods; only the result of `.await` differs (it implements `IntoFuture`, the future is `Send + 'static`). Nothing is sent before it is awaited. Builder methods:
 
 - `.with_conversation(&conversation)` or `.with_history(&history)`: the conversation so far, as a `Conversation` or `&[Message]`; the last call wins. Default: empty.
-- `.with_model(name)`, `.with_toolbox(toolbox)`, `.with_toolbox_arc(arc)`, `.with_max_iterations(n)`, `.with_chat_options(options)`: replace the agent's setting for this run only.
+- `.with_model(name)`, `.with_toolbox(toolbox)`, `.with_toolbox_arc(arc)`, `.with_max_iterations(n)`, `.with_chat_options(options)`, `.with_prompt_cache(cache)`: replace the agent's setting for this run only.
 - `.with_options(RunOptions)`: apply a reusable set of overrides (`RunOptions::default().with_model(..).with_max_iterations(..)`, fields left `None` keep the agent's setting).
 
 Every setter in the crate is `with_*` (on `Agent`, `AgentRequest`, `RunOptions`, `ChatOptions`, `Tool`); getters are bare names (`agent.model()`, `agent.max_iterations()`).
@@ -287,6 +287,25 @@ let agent = Agent::new("gpt-4o", "You are a useful assistant")?
 - `max_iterations()` and `chat_options()` return the current values.
 - Any of these can be replaced for a single run, see Asking a question.
 - `with_budget(Arc<llm_budget::AgentBudget>)` (feature `budget`): charges every model call to a dollar limit, priced from the reported token usage (with prompt-cache prices) at the model's price in `llm-budget`'s built-in table, or in your own `with_price_table(PriceTable)`. Before each call the run checks the budget and stops with `AgentError::Budget` when nothing is left or its kill switch is on; a completed call is always booked (a streamed call that fails partway is not, because its usage is unknown). `AgentResult::cost_usd` is the cost of the run (`None` without a budget). Keep a clone of the `Arc` to read `spent_usd()` across runs. A model with no price fails with `AgentError::Budget(BudgetError::UnknownModel(..))` before the first call.
+
+### Prompt caching
+
+Prompt caching is off by default. `Agent::with_prompt_cache(PromptCache)` places cache breakpoints on every model call of every run, so the provider reuses the unchanged prompt prefix (tools, system prompt and the growing history) across the iterations of the tool loop and across runs, at a fraction of the price and latency:
+
+```rust
+use agentai::{Agent, CacheTtl, PromptCache};
+
+let agent = Agent::new("claude-sonnet-4-5", "You are a useful assistant")?
+    .with_prompt_cache(PromptCache::default().with_ttl(CacheTtl::OneHour));
+```
+
+- `PromptCache` (`#[non_exhaustive]`) has a `ttl: CacheTtl` field and a `with_ttl` setter: `CacheTtl::FiveMinutes` (the default; a hit refreshes the entry for free, writes cost 1.25x the base input price on Anthropic) or `CacheTtl::OneHour` (writes cost twice the base price; for prompts reused less often).
+- The agent places at most four breakpoints per request: the static prefix (the system prompt, sent as a marked system message on Anthropic, or the last tool when there is no system prompt), the last two finished-turn boundaries (an assistant message without tool calls) and the last message, which moves forward with every iteration of the tool loop. A message whose last part cannot carry a marker (reasoning, thought signature, empty text) is skipped in favour of an earlier one.
+- The markers go only into the request built for a call: your history and `new_messages` never carry them. Because the breakpoints land on finished-turn boundaries, caching keeps working across runs with `HistoryPruning` (see History): a pruned earlier turn is still read from the cache written by the run before.
+- Provider behaviour: Anthropic honours all the markers (5m and 1h TTLs) but caches only above a minimum prompt size, 512 to 4096 tokens depending on the model, and silently skips caching below it; OpenAI models that require explicit caching (gpt-5.6 and newer) get the message markers with a fixed 30m TTL; every other provider ignores the markers, so setting it is harmless there.
+- Do not set `cache_control` yourself through `ChatOptions::with_extra_body`: the combination exceeds Anthropic's four-breakpoint limit and the request fails.
+- A run can replace the agent's setting with `.with_prompt_cache(cache)` on the `AgentRequest` builder or in `RunOptions`. It is independent of `ChatOptions`, so a per-run `with_chat_options` override cannot lose it.
+- The provider adapter is resolved once per run, so the markers follow the API the client actually speaks (custom resolvers set via `from_client` are respected), not the model name. If the adapter cannot be resolved, no markers are placed and the run continues uncached rather than failing.
 
 ## Structured output
 
