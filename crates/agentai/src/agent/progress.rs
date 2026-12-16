@@ -52,7 +52,7 @@ impl RunProgress {
     /// steps, and what there is of the unfinished one.
     ///
     /// Of an answer the model was still writing only the text is there, as an assistant message:
-    /// thinking that was cut off cannot be sent back. A tool call without a result gets one that
+    /// thinking that was cut off cannot be sent back, and neither can a text of only white space. A tool call without a result gets one that
     /// says it was interrupted or not executed, because providers reject a call without a
     /// result. For a finished run these are the messages of
     /// [`AgentResult::new_messages`](super::AgentResult::new_messages).
@@ -62,7 +62,7 @@ impl RunProgress {
         let missing = missing_tool_responses(&state);
         if !missing.is_empty() {
             messages.extend(missing);
-        } else if !state.text.is_empty() {
+        } else if !state.text.trim().is_empty() {
             messages.push(Message::assistant(state.text.as_str()));
         }
         messages

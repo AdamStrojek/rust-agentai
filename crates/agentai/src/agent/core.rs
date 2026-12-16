@@ -85,6 +85,7 @@ where
         }
 
         let is_checked = is_checked_model(&run.client, &run.model).await?;
+        let mut has_warned = false;
         // Without processors the history does not change during the run: convert it once
         let processors = std::mem::take(&mut run.history_processors);
         let genai_history = if processors.is_empty() && !is_checked {
@@ -127,10 +128,11 @@ where
                         run.chat_options.extra_body.as_ref(),
                         messages,
                     );
-                    if iteration == 0 && prepared.stale > 0 {
+                    if prepared.stale > 0 && !has_warned {
+                        has_warned = true;
                         warn!(
                             "Thinking of {} answers is not sent: the system prompt, tools or \
-                             earlier messages changed, or it has no stamp",
+                             earlier messages changed, it has no stamp, or it came after text",
                             prepared.stale
                         );
                     }
@@ -155,20 +157,32 @@ where
                     .map_err(|err| AgentError::Llm(LlmError::from_genai(err)))?
                     .stream;
                 let mut end = None;
+                let mut order = thinking::StreamOrder::default();
                 while let Some(event) = stream.next().await {
                     match event.map_err(|err| AgentError::Llm(LlmError::from_genai(err)))? {
                         ChatStreamEvent::Chunk(chunk) => {
+                            order.text(&chunk.content);
                             progress.lock().text.push_str(&chunk.content);
                             yield AgentEvent::TextDelta(chunk.content)
                         }
                         ChatStreamEvent::ReasoningChunk(chunk) => {
                             yield AgentEvent::ReasoningDelta(chunk.content)
                         }
+                        ChatStreamEvent::ThoughtSignatureChunk(chunk) => {
+                            order.signature(&chunk.content)
+                        }
+                        ChatStreamEvent::ToolCallChunk(_) => order.tool_call(),
                         ChatStreamEvent::End(stream_end) => end = Some(stream_end),
                         _ => {}
                     }
                 }
-                step_from_stream_end(end.unwrap_or_default())
+                // The connection was closed: what has arrived is not the whole answer
+                let end = end.ok_or_else(|| AgentError::Llm(LlmError::incomplete_stream()))?;
+                let mut step = step_from_stream_end(end);
+                if is_checked {
+                    step.message = order.restore(step.message);
+                }
+                step
             } else {
                 exec_step(&run, chat_req, &chat_opts).await?
             };

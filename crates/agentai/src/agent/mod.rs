@@ -139,6 +139,15 @@ impl LlmError {
 }
 
 impl LlmError {
+    /// The provider closed the stream before the end of the answer.
+    pub(crate) fn incomplete_stream() -> Self {
+        Self {
+            status: None,
+            transient: true,
+            source: "the stream ended before the answer was complete".into(),
+        }
+    }
+
     pub(crate) fn from_genai(err: genai::Error) -> Self {
         let status = err.status().map(|status| status.as_u16());
         let transient = match status {

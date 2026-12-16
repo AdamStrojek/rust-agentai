@@ -80,8 +80,9 @@ pub struct ConversationCheck {
     /// Answers whose thinking is sent.
     pub valid: usize,
     /// Answers whose thinking is left out, because the system prompt, the tools or the messages
-    /// before them changed, or because they were stored without a
-    /// [`ThinkingStamp`](crate::ThinkingStamp).
+    /// before them changed, because they were stored without a
+    /// [`ThinkingStamp`](crate::ThinkingStamp), or because the model wrote all of it after other
+    /// content of the answer.
     pub stale: usize,
 }
 

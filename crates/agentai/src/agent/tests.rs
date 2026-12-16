@@ -2567,3 +2567,83 @@ async fn progress_of_a_finished_run_matches_its_result() {
     assert_eq!(progress.new_messages(), result.new_messages);
     assert_eq!(progress.usage(), result.usage);
 }
+
+#[tokio::test]
+async fn thinking_after_other_content_is_not_sent() {
+    // genai sends all thinking before the text, where the second block would not be valid
+    let blocks = [
+        thinking("Let me think.", "sig-1"),
+        json!({ "type": "text", "text": "Looking it up." }),
+        thinking("Calling the tool.", "sig-2"),
+        json!({ "type": "tool_use", "id": "call_1", "name": "echo", "input": {} }),
+    ];
+    let llm = MockLlm::start(vec![
+        anthropic_reply(json!(blocks), "tool_use"),
+        thinking_answer("sig-3", "ok"),
+        anthropic_stream(&blocks, "tool_use"),
+        anthropic_streamed_thinking_reply("Done.", "sig-3", "ok"),
+        thinking_answer("sig-4", "ok"),
+    ])
+    .await;
+    let agent = llm.anthropic_agent().with_toolbox(EchoToolBox);
+
+    let awaited: AgentResult<String> = agent.run("question").await.unwrap();
+    let stream = agent.run_stream::<String>("question").await.unwrap();
+    let streamed = stream.finish().await.unwrap();
+
+    assert_eq!(sent_signatures(&llm, 1), ["sig-1"]);
+    assert_eq!(sent_signatures(&llm, 3), ["sig-1"]);
+    assert_eq!(sent_blocks(&llm, 3, "tool_use").len(), 1);
+    // The history keeps all of it, in the order the model wrote it
+    assert_eq!(
+        streamed.new_messages[1].parts,
+        awaited.new_messages[1].parts
+    );
+
+    // The thinking created after it is valid
+    let mut history = streamed.new_messages;
+    ask(&agent, &mut history, "next").await;
+    assert_eq!(sent_signatures(&llm, 4), ["sig-1", "sig-3"]);
+}
+
+#[tokio::test]
+async fn stopped_after_only_white_space() {
+    let llm = MockLlm::start(vec![anthropic_stream(
+        &[
+            json!({ "type": "text", "text": "\n\n" }),
+            json!({ "type": "text", "text": "Hello" }),
+        ],
+        "end_turn",
+    )])
+    .await;
+    let mut stream = llm.anthropic_agent().run_stream("question").await.unwrap();
+    let progress = stream.progress();
+    read_until(&mut stream, |e| matches!(e, AgentEvent::TextDelta(_))).await;
+    drop(stream);
+
+    // Anthropic rejects a text block without visible text
+    assert_eq!(progress.new_messages(), [Message::user("question")]);
+}
+
+#[tokio::test]
+async fn an_answer_that_ends_too_early_is_an_error_and_can_be_kept() {
+    let (status, body) = anthropic_streamed_thinking_reply("Let me think.", "sig-1", "Hel");
+    let cut = body.rfind("event: content_block_stop").unwrap();
+    let llm = MockLlm::start(vec![(status, body[..cut].to_string())]).await;
+    let stream = llm
+        .anthropic_agent()
+        .run_stream::<String>("question")
+        .await
+        .unwrap();
+    let progress = stream.progress();
+
+    let error = stream.finish().await.unwrap_err();
+
+    assert!(matches!(error, AgentError::Llm(_)), "{error:?}");
+    assert!(error.is_transient());
+    assert_eq!(llm.requests().len(), 1);
+    assert_eq!(
+        progress.new_messages(),
+        [Message::user("question"), Message::assistant("Hel")]
+    );
+}

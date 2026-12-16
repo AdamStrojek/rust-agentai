@@ -104,13 +104,16 @@ Rules for the hash:
 
 ## Before each model call
 
-This applies to checked models: genai's Anthropic adapter, and Claude models on Vertex and Bedrock.
+This applies to checked models: genai's Anthropic adapter, and Claude models on Vertex and Bedrock,
+except Claude 3 and 4.x, which predate the check. Those take the same path as other models.
 The adapter is resolved once per run with `Client::resolve_service_target`, so custom clients work.
 
 1. Run the history processors, as today.
 2. Walk the messages in order. Keep an answer's thinking when its `prefix` matches and it is either
    the first thinking kept or its `previous` matches the last thinking kept. Otherwise remove the
    thinking from the request, and the message too if nothing else is left in it.
+   Only the thinking at the start of an answer is sent: genai moves all thinking of an answer to
+   its front, so a block written after some text or a tool call would have another prefix.
 3. Send. If the answer has signed thinking, stamp it with the values computed for this request.
 
 Thinking without a stamp (histories stored before this release, or messages built by hand) is not
@@ -138,7 +141,8 @@ tokio::select! {
 ```
 
 `RunProgress` is a cheap clone with `new_messages()` and `usage()`. It also works after an error, for
-example a lost connection. What it returns can always be sent back:
+example a lost connection. A stream that ends before the answer is complete is now a transient
+`AgentError::Llm`, not an empty answer. What it returns can always be sent back:
 
 - The prompt and every finished step stay, with their thinking and stamps. They are complete.
 - Of the answer being written, only the text stays, as an assistant message. Its thinking is left
@@ -159,8 +163,9 @@ Awaited runs (`agent.run`) have no such handle: use `run_stream` when the user c
 - A new signed URL for the same file counts as a change here, although Anthropic compares the bytes.
 - A prompt that changes on every turn, for example with the time, loses the thinking on every turn.
   The docs say to put such values in the user message.
-- Claude models without the prefix check are treated the same, so they also lose stale thinking. A
-  list of model names would go out of date.
+- Claude 5 models without the prefix check, such as Opus 5, are treated as checked, so they also lose
+  stale thinking.
+- Thinking between tool calls of one answer is lost until genai keeps its place.
 
 ## Where it goes
 

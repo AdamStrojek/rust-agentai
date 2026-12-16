@@ -4,6 +4,10 @@
 //! the thinking block before it. Every answer with signed thinking gets a [`ThinkingStamp`] with
 //! hashes of both. Before a request they are computed again, over the messages as they are sent,
 //! and thinking whose stamp does not match is left out.
+//!
+//! genai sends the thinking of an answer before its other content. Thinking that the model wrote
+//! after some of that content would be sent with another prefix than its own, so only the thinking
+//! at the start of an answer is sent.
 
 use crate::message::{Message, Part, Role, ThinkingStamp};
 use crate::tool::Tool;
@@ -16,13 +20,27 @@ use sha2::{Digest, Sha256};
 /// thinking created after them is then stale, although the messages are the same.
 const FORMAT_VERSION: &str = "1";
 
+/// Claude models from before the check. They take thinking from any conversation, and some need
+/// it in an open tool loop. The list is closed: every later model is checked, as Anthropic may
+/// introduce the check for it.
+const UNCHECKED_CLAUDE: [&str; 4] = [
+    "claude-3",
+    "claude-haiku-4",
+    "claude-opus-4",
+    "claude-sonnet-4",
+];
+
 /// Whether the provider ties the thinking of this model to what came before it.
 pub(super) fn is_checked(model: &ModelIden) -> bool {
+    let name = model.model_name.as_str();
+    if UNCHECKED_CLAUDE.iter().any(|old| name.contains(old)) {
+        return false;
+    }
     match model.adapter_kind {
         AdapterKind::Anthropic => true,
         // By name: `BedrockSigv4` exists only with a feature of genai
         kind if kind == AdapterKind::Vertex || kind.as_str().starts_with("Bedrock") => {
-            model.model_name.as_str().contains("claude")
+            name.contains("claude")
         }
         _ => false,
     }
@@ -65,12 +83,15 @@ pub(super) fn prepare(
     for mut message in messages {
         let content = without_thinking(&message);
         if has_thinking(&message) {
-            let is_valid = message.thinking_stamp().is_some_and(|stamp| {
-                stamp.prefix == hex(sent.clone())
-                    && (last_thinking.is_none() || stamp.previous == last_thinking)
-            });
+            let starts_with_thinking = message.parts.first().is_some_and(is_thinking);
+            let is_valid = starts_with_thinking
+                && message.thinking_stamp().is_some_and(|stamp| {
+                    stamp.prefix == hex(sent.clone())
+                        && (last_thinking.is_none() || stamp.previous == last_thinking)
+                });
             if is_valid {
                 valid += 1;
+                message = with_first_thinking(message);
                 last_thinking = Some(thinking_hash(&message));
             } else {
                 stale += 1;
@@ -140,6 +161,67 @@ fn without_thinking(message: &Message) -> Message {
         })
         .collect();
     Message::new(message.role, parts)
+}
+
+/// The message without the thinking that comes after other content.
+fn with_first_thinking(mut message: Message) -> Message {
+    let mut is_start = true;
+    message.parts.retain(|part| {
+        is_start &= is_thinking(part);
+        is_start || !is_thinking(part)
+    });
+    message
+}
+
+/// Remembers which thinking of a streamed answer came first: genai puts all of it at the start of
+/// the captured answer.
+#[derive(Default)]
+pub(super) struct StreamOrder {
+    /// Signatures received before any other content, joined: one may arrive in several pieces
+    first_signatures: String,
+    has_content: bool,
+}
+
+impl StreamOrder {
+    pub(super) fn signature(&mut self, piece: &str) {
+        if !self.has_content {
+            self.first_signatures.push_str(piece);
+        }
+    }
+
+    pub(super) fn text(&mut self, piece: &str) {
+        self.has_content |= !piece.is_empty();
+    }
+
+    pub(super) fn tool_call(&mut self) {
+        self.has_content = true;
+    }
+
+    /// Moves the thinking that came later behind the first other part.
+    pub(super) fn restore(&self, mut message: Message) -> Message {
+        let mut first = self.first_signatures.as_str();
+        let is_later = |part: &Part| match part {
+            Part::ReasoningSignature(signature) => match first.strip_prefix(signature.as_str()) {
+                Some(rest) => {
+                    first = rest;
+                    false
+                }
+                None => true,
+            },
+            _ => false,
+        };
+        let Some(start) = message.parts.iter().position(is_later) else {
+            return message;
+        };
+        let Some(content) = message.parts.iter().position(|part| !is_thinking(part)) else {
+            return message;
+        };
+        if start < content {
+            // [first.., later.., content, ..] becomes [first.., content, later.., ..]
+            message.parts[start..=content].rotate_right(1);
+        }
+        message
+    }
 }
 
 fn thinking_hash(message: &Message) -> String {
@@ -271,6 +353,13 @@ mod tests {
             "us.anthropic.claude-opus-5-5"
         ));
         assert!(!checked(AdapterKind::Vertex, "gemini-3.8-flash"));
+        // They accept thinking from any conversation, and some need it in a tool loop
+        assert!(!checked(AdapterKind::Anthropic, "claude-haiku-4-5"));
+        assert!(!checked(
+            AdapterKind::BedrockApi,
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+        ));
+        assert!(checked(AdapterKind::Anthropic, "claude-haiku-5-5"));
         assert!(!checked(
             AdapterKind::OpenRouter,
             "anthropic/claude-opus-5.5"
