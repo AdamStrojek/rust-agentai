@@ -96,13 +96,19 @@ where
         };
 
         // Resolve the adapter once, so the cache markers follow the API the client actually
-        // speaks, even when a custom resolver routes a `claude-*` model elsewhere
-        let is_anthropic = run
-            .client
-            .resolve_service_target(run.model.clone())
-            .await
-            .map(|target| target.model.adapter_kind == genai::adapter::AdapterKind::Anthropic)
-            .unwrap_or(false);
+        // speaks, even when a custom resolver routes a `claude-*` model elsewhere. Without
+        // caching no marker depends on the adapter, so the resolver is not called.
+        let is_anthropic = if run.prompt_cache.is_some() {
+            run.client
+                .resolve_service_target(run.model.clone())
+                .await
+                .map(|target| target.model.adapter_kind == genai::adapter::AdapterKind::Anthropic)
+                // On failure the system prompt stays unmarked; other adapters would
+                // ignore the markers anyway
+                .unwrap_or(false)
+        } else {
+            false
+        };
 
         for iteration in 0..run.max_iterations {
             debug!("Agent iteration: {iteration}");
