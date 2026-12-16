@@ -36,12 +36,31 @@ pub struct Message {
     pub role: Role,
     /// Content of the message, in order.
     pub parts: Vec<Part>,
+    /// What the thinking in the message depends on
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) thinking_stamp: Option<ThinkingStamp>,
 }
 
 impl Message {
     /// Creates a message from its parts.
     pub fn new(role: Role, parts: Vec<Part>) -> Self {
-        Self { role, parts }
+        Self {
+            role,
+            parts,
+            thinking_stamp: None,
+        }
+    }
+
+    /// What the thinking in this message depends on, see [`ThinkingStamp`].
+    pub fn thinking_stamp(&self) -> Option<&ThinkingStamp> {
+        self.thinking_stamp.as_ref()
+    }
+
+    /// Sets the [`ThinkingStamp`]. The agent does it for you; use it only to carry the stamp
+    /// over when you build a new message from the parts of an old one.
+    pub fn with_thinking_stamp(mut self, stamp: Option<ThinkingStamp>) -> Self {
+        self.thinking_stamp = stamp;
+        self
     }
 
     /// Creates a user message with text.
@@ -89,6 +108,33 @@ impl Message {
                 _ => None,
             })
             .collect()
+    }
+}
+
+/// What the thinking of an answer depends on.
+///
+/// Claude models accept a thinking block only after the system prompt, tools and messages it was
+/// created for. The agent of `agentai` sets this stamp on every answer of such a model that has
+/// signed thinking, and leaves the thinking out of a request when the stamp does not match any
+/// more. Keep it as it is. A message without a stamp, for example one you built from the parts of
+/// another, does not get its thinking sent to these models again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ThinkingStamp {
+    /// Hash of the system prompt, the tools and the messages sent before the answer.
+    pub prefix: String,
+    /// Hash of the last thinking sent before the answer, `None` when there was none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
+}
+
+impl ThinkingStamp {
+    /// Creates a stamp from its hashes.
+    pub fn new(prefix: impl Into<String>, previous: Option<String>) -> Self {
+        Self {
+            prefix: prefix.into(),
+            previous,
+        }
     }
 }
 
@@ -501,6 +547,7 @@ mod tests {
                 }),
             ],
         )
+        .with_thinking_stamp(Some(ThinkingStamp::new("p", Some("t".into()))))
     }
 
     #[test]

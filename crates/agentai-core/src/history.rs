@@ -171,6 +171,7 @@ impl Message {
     ///     .collect();
     /// ```
     pub fn without_reasoning(mut self) -> Self {
+        self.thinking_stamp = None;
         self.parts.retain(|part| {
             !matches!(
                 part,
@@ -218,7 +219,7 @@ fn media_placeholder(media: &Media) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::{ToolCall, ToolOutput, ToolResponse};
+    use crate::message::{ThinkingStamp, ToolCall, ToolOutput, ToolResponse};
     use serde_json::json;
 
     fn image() -> Media {
@@ -319,5 +320,15 @@ mod tests {
             .with_reasoning(true)
             .prune(&history);
         assert_eq!(pruned, history);
+    }
+
+    #[test]
+    fn without_reasoning_clears_the_stamp() {
+        let message = Message::new(
+            Role::Assistant,
+            vec![Part::Reasoning("r".into()), Part::Text("a".into())],
+        )
+        .with_thinking_stamp(Some(ThinkingStamp::new("p", None)));
+        assert_eq!(message.without_reasoning(), Message::assistant("a"));
     }
 }

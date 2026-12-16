@@ -421,7 +421,9 @@ pub mod structured_output;
 #[allow(unused_imports)]
 pub use agent::*;
 pub use history::{HistoryProcessor, HistoryPruning};
-pub use message::{Media, MediaSource, Message, Part, ProviderData, Role, ToolCall, ToolResponse};
+pub use message::{
+    Media, MediaSource, Message, Part, ProviderData, Role, ThinkingStamp, ToolCall, ToolResponse,
+};
 pub use prompt::{IntoPrompt, Prompt};
 
 /// The [`genai`](https://crates.io/crates/genai) crate in the version `agentai` uses. Build a
