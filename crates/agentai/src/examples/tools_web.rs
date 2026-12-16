@@ -1,14 +1,13 @@
 //! # Agent Tools and Web Search
 //!
-//! This example demonstrates how to update scope of LLM context using
-//! tools that have access to the web. To be able to provide two
-//! tools we are using `ToolBoxSet` that can combine multiple tools.
+//! This example gives the agent a web search and a tool that reads pages, combined in a
+//! `ToolBoxSet`, and gets the result as a typed list.
 //!
 //! This example expects `BRAVE_API_KEY` env variable to be exported.
 //!
 //! To run this example from the terminal, enter:
 //! ```bash
-//! cargo run --example tools_search
+//! cargo run --example tools_web
 //! ```
 //!
 //! ## Source Code

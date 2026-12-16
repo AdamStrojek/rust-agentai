@@ -1,11 +1,8 @@
 //! # Structured Output Example
 //!
-//! This example introduces the concept of structured output supported by most of LLMs.
-//! Structured outputs may not work on all LLMs!
-//!
-//! To achieve it, you need to create a new deserializable structure which will be holding
-//! answer.
-//! Such a structure needs to derive from `serde::Deserialize` and `schemars::JsonSchema`.
+//! This example turns a customer email into a typed support ticket, with an enum, a list and an
+//! optional field. See [structured output](crate::structured_output) for how it works. The model
+//! has to support it; most do.
 //!
 //! To run this example from the terminal, enter:
 //! ```bash

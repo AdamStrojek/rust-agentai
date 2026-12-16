@@ -8,7 +8,7 @@ use agentai::tool::{Tool, ToolBox, ToolError, ToolResult, toolbox};
 use agentai::{Agent, AgentResult};
 use anyhow::Error;
 use log::{LevelFilter, info};
-use simplelog::{ColorChoice, Config, TermLogger, TerminalMode};
+use simplelog::{ColorChoice, ConfigBuilder, TermLogger, TerminalMode};
 
 const SYSTEM: &str = "You are helpful assistant. You goal is to provide summary for provided site. Limit you answer to 3 sentences.";
 
@@ -16,7 +16,11 @@ const SYSTEM: &str = "You are helpful assistant. You goal is to provide summary 
 async fn main() -> Result<(), Error> {
     TermLogger::init(
         LevelFilter::Trace,
-        Config::default(),
+        // Show the tool calls `agentai` logs, but not the details of other crates
+        ConfigBuilder::new()
+            .add_filter_allow_str("agentai")
+            .add_filter_allow_str(module_path!())
+            .build(),
         TerminalMode::Mixed,
         ColorChoice::Auto,
     )?;
@@ -27,8 +31,6 @@ async fn main() -> Result<(), Error> {
     info!("Question: {}", question);
 
     let toolbox = UrlFetcherToolBox {};
-
-    dbg!(toolbox.tools_definitions()?);
 
     // The provider comes from the model name, for example `claude-haiku-5-5` or
     // `omlx::Qwen3.8-27B-4bit`; its API key and endpoint come from the provider's environment
