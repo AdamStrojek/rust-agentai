@@ -1,6 +1,6 @@
 # Conversation: a history that knows which thinking is still valid
 
-Status: waiting for approval
+Status: approved
 
 ## Why
 
@@ -168,7 +168,8 @@ Awaited runs (`agent.run`) have no such handle: use `run_stream` when the user c
 - `agentai`: a new private module for hashing and filtering, a new `conversation.rs`, and changes in
   `agent/core.rs`, `agent/request.rs`, `agent/stream.rs` and `agent/mod.rs`.
 - New dependency: `sha2` (pure Rust, works on wasm).
-- Docs: crate docs and README, `llms.txt`, `llms-full.txt`, `MIGRATION.md`, `CLAUDE.md`, and the
+- Docs: crate docs and README, `llms.txt`, `llms-full.txt`, `CLAUDE.md` (no `MIGRATION.md` section:
+  no user code has to change), and the
   passages that tell users to clean histories by hand. The `simple` example uses `Conversation`.
 
 ## Tests
