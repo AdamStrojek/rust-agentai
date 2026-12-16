@@ -34,9 +34,26 @@ impl IntoGenai for ToolCall {
         genai::chat::ToolCall {
             call_id: self.id,
             fn_name: self.name,
-            fn_arguments: self.arguments,
+            fn_arguments: fn_arguments_as_object(self.arguments),
             thought_signatures: (!signatures.is_empty()).then_some(signatures),
         }
+    }
+}
+
+/// The arguments as they go to the provider: always a JSON object. Providers (oMLX among
+/// them) reject a whole conversation when a stored tool call has arguments that are not
+/// one, which happens when the model sent invalid JSON and genai kept it as a string. A
+/// string holding a JSON object is sent as that object; anything else goes out as `{}`.
+/// Only the request changes: the messages keep what the model sent.
+fn fn_arguments_as_object(arguments: Value) -> Value {
+    match arguments {
+        Value::Object(_) => arguments,
+        Value::String(text) => text
+            .parse::<Value>()
+            .ok()
+            .filter(Value::is_object)
+            .unwrap_or_else(|| Value::Object(Default::default())),
+        _ => Value::Object(Default::default()),
     }
 }
 
@@ -250,6 +267,27 @@ mod tests {
         );
         let back = Message::from_genai(message.clone().into_genai());
         assert_eq!(back, message);
+    }
+
+    #[test]
+    fn tool_call_arguments_go_out_as_json_objects() {
+        // An object argument is sent unchanged
+        let call = ToolCall::new("call_1", "t", json!({"a": 1}));
+        assert_eq!(call.into_genai().fn_arguments, json!({"a": 1}));
+        // A string holding a JSON object is sent as that object
+        let call = ToolCall::new("call_1", "t", json!(r#"{"a": 1}"#));
+        assert_eq!(call.into_genai().fn_arguments, json!({"a": 1}));
+        // Anything else (broken JSON, a non-object value) goes out as an empty object,
+        // because providers reject tool calls whose arguments are not an object
+        for arguments in [
+            json!(r#"{"item": Infinity}"#),
+            json!("[1, 2]"),
+            json!(5),
+            Value::Null,
+        ] {
+            let call = ToolCall::new("call_1", "t", arguments);
+            assert_eq!(call.into_genai().fn_arguments, json!({}));
+        }
     }
 
     #[test]

@@ -184,6 +184,96 @@ async fn strings_that_are_not_json_of_the_type_stay_errors() {
     }
 }
 
+#[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+enum NameOrId {
+    Name(String),
+    Id(i64),
+}
+
+struct CoercionToolBox;
+
+#[toolbox]
+impl CoercionToolBox {
+    /// Takes a string, an optional string, an integer and a string or integer.
+    #[tool]
+    fn label(
+        &self,
+        /// Name
+        name: String,
+        /// Note
+        note: Option<String>,
+        /// Count
+        count: i64,
+        /// Either a name or an id
+        either: NameOrId,
+    ) -> ToolResult {
+        Ok(format!("{name}|{note:?}|{count}|{either:?}"))
+    }
+}
+
+#[tokio::test]
+async fn integers_become_text_where_the_schema_wants_a_string() {
+    let output = call(
+        &CoercionToolBox,
+        "label",
+        serde_json::json!({"name": 804664, "note": 12, "count": 3, "either": 9}),
+    )
+    .await
+    .unwrap();
+    // Only the string parameters are converted; the integer and the string-or-integer
+    // parameter keep the number
+    assert_eq!(output, r#"804664|Some("12")|3|Id(9)"#);
+}
+
+#[tokio::test]
+async fn fractional_numbers_stay_errors() {
+    let result = call(
+        &CoercionToolBox,
+        "label",
+        serde_json::json!({"name": 8402e1, "note": null, "count": 1, "either": 1}),
+    )
+    .await;
+    assert!(matches!(result, Err(ToolError::InvalidArguments(_))));
+}
+
+#[tokio::test]
+async fn arguments_that_are_not_an_object_get_a_readable_error() {
+    // The model's arguments were not JSON at all; the error names what it got, not a serde
+    // type mismatch
+    let result = call(
+        &JsonStringToolBox,
+        "complex",
+        serde_json::json!(r#"{"item": Infinity, "start": 18.7}"#),
+    )
+    .await;
+    match result {
+        Err(ToolError::InvalidArguments(message)) => assert_eq!(
+            message,
+            "the arguments are not a JSON object: {\"item\": Infinity, \"start\": 18.7}"
+        ),
+        other => panic!("expected InvalidArguments, got {other:?}"),
+    }
+
+    // A value that parses but is not an object
+    let result = call(&JsonStringToolBox, "complex", serde_json::json!([1, 2])).await;
+    match result {
+        Err(ToolError::InvalidArguments(message)) => {
+            assert_eq!(message, "the arguments are not a JSON object: [1,2]")
+        }
+        other => panic!("expected InvalidArguments, got {other:?}"),
+    }
+
+    // The check is not part of the JSON string parsing, so it stays on when that is off
+    let result = call(&ExactToolBox, "list", serde_json::json!(5)).await;
+    match result {
+        Err(ToolError::InvalidArguments(message)) => {
+            assert_eq!(message, "the arguments are not a JSON object: 5")
+        }
+        other => panic!("expected InvalidArguments, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn parse_json_strings_can_be_turned_off_and_on() {
     let tags = serde_json::json!({"tags": "[\"a\"]"});

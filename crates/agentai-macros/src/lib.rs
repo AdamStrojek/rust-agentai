@@ -91,9 +91,9 @@ use syn::{
 ///   use `Option<T>` for parameters the model may leave empty (`null`). Not every provider (or
 ///   every model behind a gateway such as OpenRouter) supports strict tools, so it is opt-in.
 ///
-/// - `parse_json_strings = false`: Turns off parsing of stringified JSON arguments for this tool
-///   (see below). `#[toolbox(parse_json_strings = false)]` turns it off for every tool of the
-///   toolbox; a tool's own option wins.
+/// - `parse_json_strings = false`: Turns off the argument repairs for this tool (see below).
+///   `#[toolbox(parse_json_strings = false)]` turns them off for every tool of the toolbox;
+///   a tool's own option wins.
 ///
 /// ### 4. Tool Arguments
 /// The tool's schema is generated based on the method's arguments, which is why they must be serializable.
@@ -107,12 +107,16 @@ use syn::{
 /// - [serde](https://serde.rs/field-attrs.html)
 /// - [schemars](https://graham.cool/schemars/examples/3-schemars_attrs/)
 ///
-/// Models, local ones especially, often send an array or object argument as a string with JSON
-/// inside, for example `"tags": "[\"a\", \"b\"]"`. When the schema of an argument allows an
-/// array or an object but no string, and the string parses as JSON of an allowed type, the
-/// generated code uses the parsed value (`agentai::tool::parse_json_string_arguments`). Other
-/// strings stay as they are, so a wrong argument is still an `InvalidArguments` error. This is on
-/// by default; turn it off with `parse_json_strings = false`.
+/// Models, local ones especially, often send an argument in the wrong shape: an array or an
+/// object as a string with JSON inside, for example `"tags": "[\"a\", \"b\"]"`, or an integer
+/// where the schema wants a string, `"item": 804664`. Before deserializing, the generated code
+/// repairs what it can: a string that parses as JSON of an allowed type is replaced with the
+/// parsed value (`agentai::tool::parse_json_string_arguments`), and an integer whose schema
+/// allows a string but no number with its text (`agentai::tool::parse_json_integer_arguments`;
+/// only integers, a float has already lost what the model wrote). Every other argument stays
+/// as it is, so a wrong one is still an `InvalidArguments` error. Arguments that are not a JSON
+/// object at all always get that error with what the model sent, not a serde type mismatch.
+/// The repairs are on by default; turn them off with `parse_json_strings = false`.
 ///
 /// # Examples
 ///
@@ -533,16 +537,29 @@ pub fn toolbox(attr: TokenStream, item: TokenStream) -> TokenStream {
                         let mut arguments = call.arguments.clone();
                     });
                     if tool_parse_json_strings.unwrap_or(parse_json_strings) {
-                        // Arrays and objects the model sent as JSON strings
+                        // Arrays and objects the model sent as JSON strings, and integers
+                        // where the schema wants a string
                         method_call.extend(quote! {
                             static SCHEMA: ::std::sync::OnceLock<serde_json::Value> =
                                 ::std::sync::OnceLock::new();
-                            ::agentai::tool::parse_json_string_arguments(
-                                &mut arguments,
-                                SCHEMA.get_or_init(|| #schema_expr),
-                            );
+                            let schema = SCHEMA.get_or_init(|| #schema_expr);
+                            ::agentai::tool::parse_json_string_arguments(&mut arguments, schema);
+                            ::agentai::tool::parse_json_integer_arguments(&mut arguments, schema);
                         });
                     }
+                    // Arguments that are not a JSON object cannot deserialize into the
+                    // params struct; say what the model sent instead of a serde type error
+                    method_call.extend(quote! {
+                        if !matches!(arguments, serde_json::Value::Object(_)) {
+                            let shown = match &arguments {
+                                serde_json::Value::String(text) => text.clone(),
+                                other => other.to_string(),
+                            };
+                            return Err(ToolError::InvalidArguments(format!(
+                                "the arguments are not a JSON object: {shown}"
+                            )));
+                        }
+                    });
                     method_call.extend(quote! {
                         let params: #params_struct_name = serde_json::from_value(arguments)
                             .map_err(|e| {
