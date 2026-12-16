@@ -423,7 +423,6 @@ struct SchemaTypes {
     array: bool,
     object: bool,
     number: bool,
-    integer: bool,
 }
 
 /// Replaces top-level integer arguments with their text where the schema wants a string
@@ -517,12 +516,8 @@ impl SchemaTypes {
             "string" => self.string = true,
             "array" => self.array = true,
             "object" => self.object = true,
-            "number" => self.number = true,
-            "integer" => {
-                self.integer = true;
-                // JSON Schema: an integer is a number
-                self.number = true;
-            }
+            // JSON Schema: an integer is a number
+            "number" | "integer" => self.number = true,
             _ => {}
         }
     }
