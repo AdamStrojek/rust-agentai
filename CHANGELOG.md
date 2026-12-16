@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.6](https://github.com/AdamStrojek/rust-agentai/compare/agentai-v0.7.5...agentai-v0.7.6) - 2026-12-16
+
+### Breaking changes
+
+See [MIGRATION.md](MIGRATION.md#075--076-2026-12-16) for migration steps from 0.7.5.
+
+- *(budget)* `agentai::llm_budget` is `llm-budget` 0.11: `ModelPrice` has a new field, so build prices with `ModelPrice::new`. Cached tokens without their own price are still charged as plain input ([#107](https://github.com/AdamStrojek/rust-agentai/pull/107)) (by @Mattbusel), ([#109](https://github.com/AdamStrojek/rust-agentai/pull/109)) (by @AdamStrojek)
+
+### New features
+
+- *(agent)* `Conversation` keeps the messages and the token usage of all runs in one value you can store: pass it with `with_conversation` and add results with `append` ([#109](https://github.com/AdamStrojek/rust-agentai/pull/109)) (by @AdamStrojek)
+- *(agent)* change the system prompt, tools or history processors of stored conversations at any time: thinking that Claude models would reject (400 "bound to a different conversation") is left out of the request, with `with_history` too, and your history keeps everything. Thinking stored before 0.7.6 is not sent to these models ([#109](https://github.com/AdamStrojek/rust-agentai/pull/109)) (by @AdamStrojek)
+- *(agent)* `Agent::check_conversation` tells how many answers would lose their thinking, without calling the model ([#109](https://github.com/AdamStrojek/rust-agentai/pull/109)) (by @AdamStrojek)
+- *(agent)* keep a streamed run that was stopped or failed with `AgentStream::progress` and `Conversation::append_interrupted`, and continue it with a new prompt ([#109](https://github.com/AdamStrojek/rust-agentai/pull/109)) (by @AdamStrojek)
+
+### Changed
+
+- *(agent)* a refusal without an answer ends the run with the new `AgentError::ContentFilter`; before, the model was asked again until the iteration limit ([#111](https://github.com/AdamStrojek/rust-agentai/pull/111)) (by @AdamStrojek)
+- *(agent)* a stream that closes before the answer is complete ends with a transient `AgentError::Llm`; before, the model was silently asked again ([#109](https://github.com/AdamStrojek/rust-agentai/pull/109)) (by @AdamStrojek)
+
+### Miscellaneous
+
+- *(examples)* structured answers no longer ask for the model's thinking, which Claude models refuse, and the docs explain how to design an answer type ([#111](https://github.com/AdamStrojek/rust-agentai/pull/111)) (by @AdamStrojek)
+- `time-tz` 4; the rustls deprecation of ring is silenced, replacing it is tracked in [#108](https://github.com/AdamStrojek/rust-agentai/issues/108) ([#109](https://github.com/AdamStrojek/rust-agentai/pull/109)), ([#110](https://github.com/AdamStrojek/rust-agentai/pull/110)) (by @AdamStrojek)
+
+### Contributors
+
+* @AdamStrojek
+* @Mattbusel
+
 ## [0.7.5](https://github.com/AdamStrojek/rust-agentai/compare/agentai-v0.7.4...agentai-v0.7.5) - 2026-11-24
 
 ### Fixes

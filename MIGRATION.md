@@ -7,7 +7,7 @@ skip releases, apply the sections one after another, starting with the oldest.
 The [CHANGELOG](CHANGELOG.md) lists every change; this guide covers only the ones that need changes
 in your code.
 
-- [0.7.5 → 0.7.6 (unreleased)](#075--076-unreleased)
+- [0.7.5 → 0.7.6 (2026-12-16)](#075--076-2026-12-16)
 - [0.7.3 → 0.7.4 (2026-11-19)](#073--074-2026-11-19)
 - [0.7.1 → 0.7.2 (2026-11-19)](#071--072-2026-11-19)
 - [0.7.0 → 0.7.1 (2026-11-18)](#070--071-2026-11-18)
@@ -17,7 +17,7 @@ in your code.
 - [0.2.0 → 0.3.0 (2026-10-22)](#020--030-2026-10-22)
 - [0.1.5 → 0.2.0 (2026-10-20)](#015--020-2026-10-20)
 
-## 0.7.5 → 0.7.6 (unreleased)
+## 0.7.5 → 0.7.6 (2026-12-16)
 
 This change is in `agentai` with the `budget` feature.
 

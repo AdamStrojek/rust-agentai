@@ -63,7 +63,7 @@ This library is under heavy development. The interface may change at any time wi
 **Breaking changes**: with the `budget` feature, `agentai::llm_budget` is version 0.11, where `ModelPrice`
 has a new field. Read the
 [CHANGELOG](https://github.com/AdamStrojek/rust-agentai/blob/master/CHANGELOG.md) and the
-[migration guide](https://github.com/AdamStrojek/rust-agentai/blob/master/MIGRATION.md#075--076-unreleased)
+[migration guide](https://github.com/AdamStrojek/rust-agentai/blob/master/MIGRATION.md#075--076-2026-12-16)
 before upgrading.
 
 #### 0.7.5 - The final answer keeps its thinking
