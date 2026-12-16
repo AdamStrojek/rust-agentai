@@ -1,6 +1,6 @@
 //! A conversation to store and continue: [`Conversation`].
 
-use crate::agent::{AgentResult, Usage};
+use crate::agent::{AgentResult, RunProgress, Usage};
 use crate::message::Message;
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +50,15 @@ impl Conversation {
     pub fn append<D>(&mut self, result: &AgentResult<D>) {
         self.messages.extend_from_slice(&result.new_messages);
         self.usage += result.usage;
+    }
+
+    /// Adds what a streamed run produced before you stopped it or it failed, instead of
+    /// [`append`](Conversation::append). See [`AgentStream::progress`](crate::AgentStream::progress)
+    /// for an example and [`RunProgress::new_messages`] for what is kept. Without this call the
+    /// conversation stays as it was before the run.
+    pub fn append_interrupted(&mut self, progress: &RunProgress) {
+        self.messages.extend(progress.new_messages());
+        self.usage += progress.usage();
     }
 }
 

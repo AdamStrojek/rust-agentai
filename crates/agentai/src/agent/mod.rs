@@ -20,11 +20,13 @@ use thiserror::Error;
 mod budget;
 mod core;
 mod model;
+mod progress;
 mod request;
 mod stream;
 mod thinking;
 
 pub use model::{ChatOptions, ReasoningEffort, StopReason, ToolChoice, Usage};
+pub use progress::RunProgress;
 pub use request::{AgentRequest, AgentResult, Complete, RunOptions, Streaming};
 pub use stream::{AgentEvent, AgentStream};
 

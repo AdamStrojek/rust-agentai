@@ -1,11 +1,11 @@
 //! The agent loop shared by every way of running an agent.
 
+use super::progress::RunProgress;
 use super::thinking;
 use super::{AgentError, AgentEvent, AgentResult, ChatOptions, LlmError, StopReason, Usage};
 use crate::convert::{FromGenai, messages_into_genai};
 use crate::history::HistoryProcessor;
 use crate::message::{Message, Part, Role, ToolCall, ToolResponse};
-use crate::prompt::Prompt;
 use crate::tool::{DeferredTask, DeferredTaskHandle, Tool, ToolBox, ToolOutput, ToolReturn};
 use async_stream::try_stream;
 use futures_util::{Stream, StreamExt, pin_mut};
@@ -49,11 +49,12 @@ struct Step {
 
 /// Runs the agent loop. The history is only read; the messages of this run are returned in
 /// [`AgentResult::new_messages`]. With `streaming`, the model answers are streamed and text and
-/// reasoning deltas are sent as events.
+/// reasoning deltas are sent as events. `progress` starts with the prompt and holds the messages
+/// and usage of the run, so that they survive a stream dropped halfway.
 pub(super) fn run_loop<D>(
     mut run: ResolvedRun,
     history: Vec<Message>,
-    prompt: Prompt,
+    progress: RunProgress,
     streaming: bool,
 ) -> impl Stream<Item = Result<AgentEvent<D>, AgentError>> + Send + 'static
 where
@@ -61,16 +62,10 @@ where
 {
     try_stream! {
         let mut deferred_tasks = std::mem::take(&mut run.deferred_tasks);
-        let is_empty_prompt = prompt.is_empty();
-        let prompt = Message::from(prompt);
-        let media = prompt.parts.iter().filter(|part| matches!(part, Part::Media(_))).count();
-        debug!("Agent Question: {} ({media} media)", prompt.text().unwrap_or_default());
-        let mut new_messages = if is_empty_prompt {
-            Vec::new()
-        } else {
-            vec![prompt]
-        };
-        let mut usage = Usage::default();
+        if let Some(prompt) = progress.lock().messages.first() {
+            let media = prompt.parts.iter().filter(|part| matches!(part, Part::Media(_))).count();
+            debug!("Agent Question: {} ({media} media)", prompt.text().unwrap_or_default());
+        }
         #[cfg(feature = "budget")]
         let mut cost_usd = run.budget.as_ref().map(|_| 0.0);
 
@@ -100,7 +95,12 @@ where
 
         for iteration in 0..run.max_iterations {
             debug!("Agent iteration: {iteration}");
-            append_deferred_task_notifications(&mut deferred_tasks, &mut new_messages);
+            let new_messages = {
+                let mut state = progress.lock();
+                state.text.clear();
+                append_deferred_task_notifications(&mut deferred_tasks, &mut state.messages);
+                state.messages.clone()
+            };
             if iteration == 0 && new_messages.is_empty() {
                 Err(AgentError::EmptyPrompt)?;
             }
@@ -115,10 +115,10 @@ where
                 genai_history
                     .iter()
                     .cloned()
-                    .chain(messages_into_genai(new_messages.iter().cloned()))
+                    .chain(messages_into_genai(new_messages))
                     .collect()
             } else {
-                let messages = history.iter().chain(&new_messages).cloned().collect();
+                let messages = history.iter().cloned().chain(new_messages).collect();
                 let mut messages = process_history(&processors, messages).await?;
                 if is_checked {
                     let prepared = thinking::prepare(
@@ -157,7 +157,10 @@ where
                 let mut end = None;
                 while let Some(event) = stream.next().await {
                     match event.map_err(|err| AgentError::Llm(LlmError::from_genai(err)))? {
-                        ChatStreamEvent::Chunk(chunk) => yield AgentEvent::TextDelta(chunk.content),
+                        ChatStreamEvent::Chunk(chunk) => {
+                            progress.lock().text.push_str(&chunk.content);
+                            yield AgentEvent::TextDelta(chunk.content)
+                        }
                         ChatStreamEvent::ReasoningChunk(chunk) => {
                             yield AgentEvent::ReasoningDelta(chunk.content)
                         }
@@ -176,7 +179,7 @@ where
             if let (Some(budget), Some(cost)) = (&run.budget, cost_usd.as_mut()) {
                 *cost += budget.charge(&step.usage)?;
             }
-            usage += step.usage;
+            progress.lock().usage += step.usage;
 
             // A cut-off answer is incomplete: tool arguments may be truncated JSON, and a
             // reasoning-only answer would only use up iterations
@@ -187,19 +190,20 @@ where
             // Some models return text (e.g. "Let me check...") together with tool calls; the
             // tool calls win.
             if !step.tool_calls.is_empty() {
-                new_messages.push(step.message);
+                push_step(&progress, step.message);
                 let mut fatal: Option<AgentError> = None;
                 for tool_call in step.tool_calls {
                     if fatal.is_some() {
                         // The run is stopping. Every tool call still needs a response, or the
                         // provider would reject the conversation.
-                        new_messages.push(Message::tool_response(ToolResponse::new(
+                        progress.lock().messages.push(Message::tool_response(ToolResponse::new(
                             &tool_call,
                             "Tool was not executed because an earlier tool call failed",
                         )));
                         continue;
                     }
                     yield AgentEvent::ToolCall(tool_call.clone());
+                    progress.lock().tool_running = true;
                     let outcome = call_tool(run.toolbox.as_deref(), &tool_call).await;
                     let ToolOutcome {
                         content,
@@ -208,7 +212,12 @@ where
                         deferred,
                     } = outcome;
                     fatal = outcome_fatal;
-                    new_messages.push(Message::tool_response(ToolResponse::new(&tool_call, content.clone())));
+                    {
+                        let response = ToolResponse::new(&tool_call, content.clone());
+                        let mut state = progress.lock();
+                        state.messages.push(Message::tool_response(response));
+                        state.tool_running = false;
+                    }
                     yield AgentEvent::ToolResult {
                         call_id: tool_call.id,
                         tool: tool_call.name,
@@ -234,8 +243,18 @@ where
             // Structured output may be split across several text parts
             let raw = step.texts.join("");
             debug!("Agent Answer: {raw}");
-            new_messages.push(step.message);
+            push_step(&progress, step.message);
             let answer = parse_answer::<D>(raw, is_answer_string)?;
+            let (new_messages, usage) = {
+                let mut state = progress.lock();
+                let messages = if streaming {
+                    // A `RunProgress` the user holds keeps its copy
+                    state.messages.clone()
+                } else {
+                    std::mem::take(&mut state.messages)
+                };
+                (messages, state.usage)
+            };
             yield AgentEvent::Finished(AgentResult {
                 answer,
                 new_messages,
@@ -253,6 +272,13 @@ where
 
         Err(AgentError::MaxIterationsReached(run.max_iterations))?;
     }
+}
+
+/// Adds the finished answer of the model; its text is no longer an unfinished one.
+fn push_step(progress: &RunProgress, message: Message) {
+    let mut state = progress.lock();
+    state.messages.push(message);
+    state.text.clear();
 }
 
 /// Whether stale thinking has to be left out for `model`, see [`thinking`].

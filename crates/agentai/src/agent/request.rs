@@ -1,6 +1,7 @@
 //! A single run of an [`Agent`]: the [`AgentRequest`] builder, per-run options and the result.
 
 use super::core::{ResolvedRun, finish, response_format, run_loop};
+use super::progress::RunProgress;
 use super::stream::AgentStream;
 use super::{Agent, AgentError, ChatOptions, StopReason, Usage};
 use crate::conversation::Conversation;
@@ -286,7 +287,7 @@ where
         let resolved = self.resolve();
         Box::pin(async move {
             let (run, history, prompt) = resolved?;
-            finish(run_loop::<D>(run, history, prompt, false)).await
+            finish(run_loop::<D>(run, history, RunProgress::new(prompt), false)).await
         })
     }
 }
@@ -302,7 +303,9 @@ where
         let resolved = self.resolve();
         Box::pin(async move {
             let (run, history, prompt) = resolved?;
-            Ok(AgentStream::new(run_loop::<D>(run, history, prompt, true)))
+            let progress = RunProgress::new(prompt);
+            let events = run_loop::<D>(run, history, progress.clone(), true);
+            Ok(AgentStream::new(events, progress))
         })
     }
 }

@@ -741,59 +741,70 @@ async fn stream_sends_deltas_tool_events_and_the_result() {
 }
 
 /// Anthropic SSE reply: one signed thinking block, then the text answer, no tool calls.
-fn anthropic_streamed_thinking_reply(thinking: &str, signature: &str, text: &str) -> (u16, String) {
-    let events = [
-        (
-            "message_start",
-            json!({ "type": "message_start", "message": {
-                "id": "msg_1", "type": "message", "role": "assistant", "model": "m", "content": [],
-                "usage": { "input_tokens": 1, "output_tokens": 1 }
-            }}),
-        ),
-        (
-            "content_block_start",
-            json!({ "type": "content_block_start", "index": 0,
-                "content_block": { "type": "thinking", "thinking": "", "signature": "" } }),
-        ),
-        (
-            "content_block_delta",
-            json!({ "type": "content_block_delta", "index": 0,
-                "delta": { "type": "thinking_delta", "thinking": thinking } }),
-        ),
-        (
-            "content_block_delta",
-            json!({ "type": "content_block_delta", "index": 0,
-                "delta": { "type": "signature_delta", "signature": signature } }),
-        ),
-        (
-            "content_block_stop",
-            json!({ "type": "content_block_stop", "index": 0 }),
-        ),
-        (
-            "content_block_start",
-            json!({ "type": "content_block_start", "index": 1,
-                "content_block": { "type": "text", "text": "" } }),
-        ),
-        (
-            "content_block_delta",
-            json!({ "type": "content_block_delta", "index": 1,
-                "delta": { "type": "text_delta", "text": text } }),
-        ),
-        (
-            "content_block_stop",
-            json!({ "type": "content_block_stop", "index": 1 }),
-        ),
-        (
-            "message_delta",
-            json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" },
-                "usage": { "output_tokens": 2 } }),
-        ),
-        ("message_stop", json!({ "type": "message_stop" })),
-    ];
-    let mut body = String::new();
-    for (event, data) in events {
-        body.push_str(&format!("event: {event}\ndata: {data}\n\n"));
+fn anthropic_streamed_thinking_reply(
+    thinking_text: &str,
+    signature: &str,
+    text: &str,
+) -> (u16, String) {
+    anthropic_stream(
+        &[
+            thinking(thinking_text, signature),
+            json!({ "type": "text", "text": text }),
+        ],
+        "end_turn",
+    )
+}
+
+/// Anthropic SSE reply with these content blocks, each sent in one delta per field.
+fn anthropic_stream(blocks: &[Value], stop_reason: &str) -> (u16, String) {
+    let mut events = vec![json!({ "type": "message_start", "message": {
+        "id": "msg_1", "type": "message", "role": "assistant", "model": "m", "content": [],
+        "usage": { "input_tokens": 1, "output_tokens": 1 }
+    }})];
+    for (index, block) in blocks.iter().enumerate() {
+        let (start, deltas) = match block["type"].as_str().unwrap() {
+            "thinking" => (
+                json!({ "type": "thinking", "thinking": "", "signature": "" }),
+                vec![
+                    json!({ "type": "thinking_delta", "thinking": block["thinking"] }),
+                    json!({ "type": "signature_delta", "signature": block["signature"] }),
+                ],
+            ),
+            "text" => (
+                json!({ "type": "text", "text": "" }),
+                vec![json!({ "type": "text_delta", "text": block["text"] })],
+            ),
+            "tool_use" => (
+                json!({ "type": "tool_use", "id": block["id"], "name": block["name"], "input": {} }),
+                vec![
+                    json!({ "type": "input_json_delta", "partial_json": block["input"].to_string() }),
+                ],
+            ),
+            other => panic!("unexpected block {other}"),
+        };
+        events
+            .push(json!({ "type": "content_block_start", "index": index, "content_block": start }));
+        events.extend(
+            deltas.into_iter().map(
+                |delta| json!({ "type": "content_block_delta", "index": index, "delta": delta }),
+            ),
+        );
+        events.push(json!({ "type": "content_block_stop", "index": index }));
     }
+    events.push(
+        json!({ "type": "message_delta", "delta": { "stop_reason": stop_reason },
+        "usage": { "output_tokens": 2 } }),
+    );
+    events.push(json!({ "type": "message_stop" }));
+    let body = events
+        .iter()
+        .map(|event| {
+            format!(
+                "event: {}\ndata: {event}\n\n",
+                event["type"].as_str().unwrap()
+            )
+        })
+        .collect();
     (200, body)
 }
 
@@ -2357,4 +2368,202 @@ async fn check_conversation_is_clean_for_other_models() {
         .unwrap();
 
     assert_eq!((check.valid, check.stale), (1, 0));
+}
+
+/// Reads the stream up to the first event `stop` accepts, as if the user pressed stop there.
+async fn read_until(stream: &mut AgentStream<String>, stop: impl Fn(&AgentEvent<String>) -> bool) {
+    use futures_util::StreamExt;
+    while !stop(&stream.next().await.expect("an event to stop at").unwrap()) {}
+}
+
+/// Asks `agent` to go on after a stopped run.
+async fn go_on(agent: &Agent, progress: &RunProgress) -> Conversation {
+    let mut conversation = Conversation::default();
+    conversation.append_interrupted(progress);
+    let _: AgentResult<String> = agent
+        .run("go on")
+        .with_conversation(&conversation)
+        .await
+        .unwrap();
+    conversation
+}
+
+#[tokio::test]
+async fn stopped_before_the_first_event() {
+    let llm = MockLlm::start(vec![]).await;
+    let stream = llm
+        .anthropic_agent()
+        .run_stream::<String>("question")
+        .await
+        .unwrap();
+    let progress = stream.progress();
+    drop(stream);
+
+    assert_eq!(progress.new_messages(), [Message::user("question")]);
+}
+
+#[tokio::test]
+async fn stopped_while_thinking() {
+    let llm = MockLlm::start(vec![
+        anthropic_streamed_thinking_reply("Let me think.", "sig-1", "Hello"),
+        thinking_answer("sig-2", "ok"),
+    ])
+    .await;
+    let agent = llm.anthropic_agent();
+    let mut stream = agent.run_stream("question").await.unwrap();
+    let progress = stream.progress();
+    read_until(&mut stream, |e| matches!(e, AgentEvent::ReasoningDelta(_))).await;
+    drop(stream);
+
+    let conversation = go_on(&agent, &progress).await;
+
+    assert_eq!(conversation.messages, [Message::user("question")]);
+    let request = request_json(&llm, 1);
+    let messages = request["messages"].as_array().unwrap();
+    assert!(messages.iter().all(|m| m["role"] == "user"), "{messages:?}");
+}
+
+#[tokio::test]
+async fn stopped_in_the_text() {
+    let llm = MockLlm::start(vec![
+        anthropic_stream(
+            &[
+                thinking("Let me think.", "sig-1"),
+                json!({ "type": "text", "text": "Hel" }),
+                json!({ "type": "text", "text": "lo" }),
+            ],
+            "end_turn",
+        ),
+        thinking_answer("sig-2", "ok"),
+    ])
+    .await;
+    let agent = llm.anthropic_agent();
+    let mut stream = agent.run_stream("question").await.unwrap();
+    let progress = stream.progress();
+    read_until(&mut stream, |e| matches!(e, AgentEvent::TextDelta(_))).await;
+    drop(stream);
+
+    let conversation = go_on(&agent, &progress).await;
+
+    assert_eq!(
+        conversation.messages,
+        [Message::user("question"), Message::assistant("Hel")]
+    );
+    assert!(sent_signatures(&llm, 1).is_empty());
+    let request = request_json(&llm, 1);
+    let last = request["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["role"], "user");
+    assert!(last.to_string().contains("go on"));
+}
+
+#[tokio::test]
+async fn stopped_while_the_first_of_two_tools_runs() {
+    use futures_util::StreamExt;
+
+    /// `echo` that never finishes.
+    struct HangingToolBox;
+
+    #[async_trait]
+    impl ToolBox for HangingToolBox {
+        fn tools_definitions(&self) -> Result<Vec<Tool>, ToolError> {
+            Ok(vec![Tool::new("echo")])
+        }
+
+        async fn call_tool(&self, _call: &ToolCall) -> ToolResult<ToolReturn> {
+            std::future::pending().await
+        }
+    }
+
+    let tool_use = |id| json!({ "type": "tool_use", "id": id, "name": "echo", "input": {} });
+    let llm = MockLlm::start(vec![
+        anthropic_stream(
+            &[
+                thinking("I need tools.", "sig-1"),
+                tool_use("call_1"),
+                tool_use("call_2"),
+            ],
+            "tool_use",
+        ),
+        thinking_answer("sig-2", "ok"),
+    ])
+    .await;
+    let agent = llm.anthropic_agent().with_toolbox(HangingToolBox);
+    let mut stream = agent.run_stream("question").await.unwrap();
+    let progress = stream.progress();
+    read_until(&mut stream, |e| matches!(e, AgentEvent::ToolCall(_))).await;
+    let running = std::time::Duration::from_millis(50);
+    assert!(tokio::time::timeout(running, stream.next()).await.is_err());
+    drop(stream);
+
+    go_on(&agent, &progress).await;
+
+    assert_eq!(sent_signatures(&llm, 1), ["sig-1"]);
+    assert_eq!(sent_blocks(&llm, 1, "tool_use").len(), 2);
+    let results: Vec<(Value, Value)> = sent_blocks(&llm, 1, "tool_result")
+        .into_iter()
+        .map(|block| (block["tool_use_id"].clone(), block["content"].clone()))
+        .collect();
+    assert_eq!(
+        results,
+        [
+            (
+                json!("call_1"),
+                json!(
+                    "Tool call was interrupted before it finished. It may already have had effects."
+                )
+            ),
+            (
+                json!("call_2"),
+                json!("Tool was not executed because the run was stopped")
+            ),
+        ]
+    );
+    assert_eq!(progress.usage().input_tokens, 1);
+}
+
+#[tokio::test]
+async fn a_cut_off_answer_can_be_kept() {
+    let llm = MockLlm::start(vec![anthropic_stream(
+        &[
+            thinking("Let me think.", "sig-1"),
+            json!({ "type": "text", "text": "Hel" }),
+        ],
+        "max_tokens",
+    )])
+    .await;
+    let stream = llm
+        .anthropic_agent()
+        .run_stream::<String>("question")
+        .await
+        .unwrap();
+    let progress = stream.progress();
+
+    let error = stream.finish().await.unwrap_err();
+
+    assert!(matches!(error, AgentError::MaxTokens { .. }), "{error:?}");
+    assert_eq!(
+        progress.new_messages(),
+        [Message::user("question"), Message::assistant("Hel")]
+    );
+}
+
+#[tokio::test]
+async fn progress_of_a_finished_run_matches_its_result() {
+    let llm = MockLlm::start(vec![
+        streamed_tool_call_reply(),
+        streamed_text_reply(&["Hel", "lo"]),
+    ])
+    .await;
+    let stream = llm
+        .agent()
+        .with_toolbox(EchoToolBox)
+        .run_stream::<String>("question")
+        .await
+        .unwrap();
+    let progress = stream.progress();
+
+    let result = stream.finish().await.unwrap();
+
+    assert_eq!(progress.new_messages(), result.new_messages);
+    assert_eq!(progress.usage(), result.usage);
 }
