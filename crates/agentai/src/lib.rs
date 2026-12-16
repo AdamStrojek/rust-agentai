@@ -43,6 +43,8 @@
 //! - **Keep a stopped run**: take [`AgentStream::progress`](crate::AgentStream::progress) before reading a
 //!   stream. When the user stops it or the connection breaks, `conversation.append_interrupted(&progress)`
 //!   keeps the prompt, the finished steps and the text written so far, ready to be continued.
+//! - **Broken streams are errors**: a stream the provider closes before the answer is complete now ends with
+//!   a transient `AgentError::Llm`; before, the model was silently asked again.
 //!
 //! #### 0.7.5 - The final answer keeps its thinking
 //!

@@ -22,6 +22,9 @@
 /// off, so it is safe to call any number of times.
 pub fn install_crypto_provider() {
     #[cfg(feature = "rustls-ring")]
+    // Deprecated only because ring has no post-quantum algorithms. The feature asks for ring; the
+    // replacement is aws-lc-rs, which `rustls-aws-lc` selects.
+    #[allow(deprecated)]
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         // Fails only when another thread installed a provider in the meantime.
         let _ = rustls::crypto::ring::default_provider().install_default();
