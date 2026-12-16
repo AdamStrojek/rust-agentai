@@ -17,6 +17,7 @@ about a prompt that no longer exists. Today users must notice this and call
   change, with no cleaning by hand.
 - The stored history stays complete: stale thinking is left out of the request only.
 - You can ask whether a conversation is clean for an agent without calling the model.
+- A streamed run the user stopped can be kept and continued, without sending broken thinking.
 
 ## Non-goals
 
@@ -65,8 +66,8 @@ if !check.is_clean() {
 - `Conversation { messages: Vec<Message>, usage: Usage }`: `Default`, `Clone`, `Debug`, `PartialEq`,
   `Serialize`, `Deserialize`, `#[non_exhaustive]`, `From<Vec<Message>>`. It lives in `agentai`.
 - `append(&result)` adds `new_messages` and the run's `usage`. It works for any answer type, and for
-  the `AgentResult` of `AgentEvent::Finished`. A failed run changes nothing, as today, so its usage
-  is not counted.
+  the `AgentResult` of `AgentEvent::Finished`. A run that fails or is stopped changes nothing
+  unless you keep it, see [Stopped runs](#stopped-runs).
 - `with_conversation(&conversation)` is `with_history(&conversation.messages)`; the last one called
   wins. `with_history` stays and gets the same protection.
 - `check_conversation` takes `RunOptions`, because a run can replace the model and the toolbox. It
@@ -120,6 +121,39 @@ Other models take the same path as today, with nothing hashed or removed.
 
 `run` and `run_stream` share all of this in `run_loop`.
 
+## Stopped runs
+
+Today, dropping an `AgentStream` loses the whole run: the prompt, finished tool calls and the text
+the user already saw. The messages exist only inside the stream. A handle taken before reading the
+stream keeps them reachable, also when `listen` or `print_to` owns the stream:
+
+```rust
+let stream = agent.run_stream::<String>(question).with_conversation(&conversation).await?;
+let progress = stream.progress();
+
+tokio::select! {
+    result = stream.print_to(std::io::stdout()) => conversation.append(&result?),
+    _ = stop_button => conversation.append_interrupted(&progress),
+}
+```
+
+`RunProgress` is a cheap clone with `new_messages()` and `usage()`. It also works after an error, for
+example a lost connection. What it returns can always be sent back:
+
+- The prompt and every finished step stay, with their thinking and stamps. They are complete.
+- Of the answer being written, only the text stays, as an assistant message. Its thinking is left
+  out, all of it: a block that was cut off has no signature, and Anthropic does not accept it. A
+  block finished before the stop would be valid, but genai gives reliable complete blocks only at
+  the end of the answer, and leaving out the newest thinking is allowed.
+- With no text yet, there is no assistant message. A tool call still being written is left out.
+- A tool call without a result gets one, because providers reject a call without it: a call that had
+  started says it was interrupted and may have had effects, the others say they were not executed.
+- `usage` counts finished model calls only: the provider reports it at the end of an answer.
+
+Continuing is an ordinary next run with a new prompt, for example "go on". Claude 4.6 and later do
+not take a half-written assistant message as the last one, so the run never ends the request with it.
+Awaited runs (`agent.run`) have no such handle: use `run_stream` when the user can stop a run.
+
 ## Known limits
 
 - A new signed URL for the same file counts as a change here, although Anthropic compares the bytes.
@@ -132,7 +166,7 @@ Other models take the same path as today, with nothing hashed or removed.
 
 - `agentai-core`: the stamp in `message.rs`, cleared in `history.rs`.
 - `agentai`: a new private module for hashing and filtering, a new `conversation.rs`, and changes in
-  `agent/core.rs`, `agent/request.rs` and `agent/mod.rs`.
+  `agent/core.rs`, `agent/request.rs`, `agent/stream.rs` and `agent/mod.rs`.
 - New dependency: `sha2` (pure Rust, works on wasm).
 - Docs: crate docs and README, `llms.txt`, `llms-full.txt`, `MIGRATION.md`, `CLAUDE.md`, and the
   passages that tell users to clean histories by hand. The `simple` example uses `Conversation`.
@@ -150,10 +184,19 @@ On the mock Anthropic server, checking request bodies:
 - Thinking without a stamp is not sent to Anthropic, and an OpenAI-compatible request is unchanged.
 - `check_conversation` agrees with what the run then sends, with a toolbox from `RunOptions`.
 
+Stopped runs, each followed by a second run whose request body is checked:
+
+- Stopped during thinking: the prompt stays, no thinking and no empty assistant message are sent.
+- Stopped during the text after thinking: the text is sent, the thinking is not.
+- Stopped while the first of two tools runs: both calls have results, and the thinking of that step
+  is sent.
+
 Unit tests: key order does not change the hash, and a gap in the thinking drops what follows it.
 
 ## Calls made while writing, open to correction
 
 - The stamp has no provider field, unlike the first sketch: only checked Claude models write one.
 - The check lives on `Agent` and takes `RunOptions`, so per-run toolboxes are covered.
+- Stopped runs use a handle (`stream.progress()`), because `listen` and `print_to` consume the
+  stream. Nothing is kept unless `append_interrupted` is called.
 - Stale thinking is reported by `check_conversation` and the log, not in `AgentResult`.
