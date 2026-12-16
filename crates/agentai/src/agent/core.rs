@@ -250,6 +250,9 @@ where
             }
 
             if step.texts.is_empty() {
+                if step.stop_reason == Some(StopReason::ContentFilter) {
+                    Err(AgentError::ContentFilter)?;
+                }
                 // Nothing usable in this response (for example only reasoning), ask again
                 debug!("Agent iteration {iteration}: response has no text and no tool calls");
                 continue;

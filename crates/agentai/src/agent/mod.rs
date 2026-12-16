@@ -77,6 +77,12 @@ pub enum AgentError {
     /// A [`HistoryProcessor`] failed, see [`Agent::with_history_processor`].
     #[error("history processor failed: {0}")]
     History(#[source] HistoryError),
+    /// The model refused to answer, or the provider's content filter blocked the answer
+    /// ([`StopReason::ContentFilter`]), and there is no text. Asking again would give the same
+    /// result; change the prompt. Claude models refuse, among others, requests to write down their
+    /// reasoning, for example in a `thinking` field of a structured answer.
+    #[error("the model refused to answer or the answer was blocked by a content filter")]
+    ContentFilter,
     /// The loop ended without a final answer. Holds the number of iterations.
     #[error("no final answer after {0} iterations")]
     MaxIterationsReached(usize),
@@ -530,6 +536,7 @@ impl Agent {
     /// - [`Schema`](AgentError::Schema) when the schema of `D` cannot be generated;
     /// - [`InvalidAnswer`](AgentError::InvalidAnswer) when the answer does not match `D`;
     /// - [`MaxTokens`](AgentError::MaxTokens) when the answer was cut off by the token limit;
+    /// - [`ContentFilter`](AgentError::ContentFilter) when the model refused to answer;
     /// - [`MaxIterationsReached`](AgentError::MaxIterationsReached) when there is no final answer;
     /// - [`Tool`](AgentError::Tool) when a tool fails with a fatal error. Recoverable tool errors
     ///   ([`ToolError::is_recoverable`]) are sent to the model instead.

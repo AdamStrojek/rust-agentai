@@ -41,7 +41,7 @@ Key facts for code generation:
 - [streaming.rs](https://raw.githubusercontent.com/AdamStrojek/rust-agentai/master/crates/agentai/examples/streaming.rs): answer printed as it is streamed, with tool calls
 - [event_listener.rs](https://raw.githubusercontent.com/AdamStrojek/rust-agentai/master/crates/agentai/examples/event_listener.rs): a configured `Printer` and a custom `EventListener` following streamed runs
 - [vision.rs](https://raw.githubusercontent.com/AdamStrojek/rust-agentai/master/crates/agentai/examples/vision.rs): the project logo sent to a vision model, by URL and as bytes from the repository
-- [struct_output.rs](https://raw.githubusercontent.com/AdamStrojek/rust-agentai/master/crates/agentai/examples/struct_output.rs): answer deserialized into a struct
+- [struct_output.rs](https://raw.githubusercontent.com/AdamStrojek/rust-agentai/master/crates/agentai/examples/struct_output.rs): customer email turned into a typed support ticket (enum, list, optional field)
 - [tools_custom.rs](https://raw.githubusercontent.com/AdamStrojek/rust-agentai/master/crates/agentai/examples/tools_custom.rs): custom tool written with `#[toolbox]`
 - [tools_web.rs](https://raw.githubusercontent.com/AdamStrojek/rust-agentai/master/crates/agentai/examples/tools_web.rs): Brave web search plus page fetch combined in a `ToolBoxSet`
 - [tools_mcp.rs](https://raw.githubusercontent.com/AdamStrojek/rust-agentai/master/crates/agentai/examples/tools_mcp.rs): tools from an MCP server started over stdio (`McpToolBox::new_http` connects to a running server instead)
