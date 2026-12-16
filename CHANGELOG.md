@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.6](https://github.com/AdamStrojek/rust-agentai/compare/agentai-v0.7.5...agentai-v0.7.6) - 2026-12-16
+
+### New features
+- *(agent)* conversations that survive prompt changes and stopped runs ([#109](https://github.com/AdamStrojek/rust-agentai/pull/109)) (by @AdamStrojek)
+
+### Fixes
+- *(agent)* report refusals and stop asking for the model's thinking in examples ([#111](https://github.com/AdamStrojek/rust-agentai/pull/111)) (by @AdamStrojek)
+- *(budget)* update llm-budget to 0.11 so cached tokens are not billed as plain input ([#107](https://github.com/AdamStrojek/rust-agentai/pull/107)) (by @Mattbusel)
+- *(core)* silence the rustls deprecation of the ring provider ([#110](https://github.com/AdamStrojek/rust-agentai/pull/110)) (by @AdamStrojek)
+
+### Contributors
+
+* @AdamStrojek
+* @Mattbusel
+
 ## [0.7.5](https://github.com/AdamStrojek/rust-agentai/compare/agentai-v0.7.4...agentai-v0.7.5) - 2026-11-24
 
 ### Fixes
