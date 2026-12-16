@@ -1,8 +1,10 @@
 //! A single run of an [`Agent`]: the [`AgentRequest`] builder, per-run options and the result.
 
 use super::core::{ResolvedRun, finish, response_format, run_loop};
+use super::progress::RunProgress;
 use super::stream::AgentStream;
 use super::{Agent, AgentError, ChatOptions, StopReason, Usage};
+use crate::conversation::Conversation;
 use crate::message::Message;
 use crate::prompt::Prompt;
 use crate::tool::{DeferredTask, DeferredTaskHandle, ToolBox};
@@ -180,6 +182,12 @@ impl<'a, D, M> AgentRequest<'a, D, M> {
         self
     }
 
+    /// Continues `conversation`: the same as [`with_history`](AgentRequest::with_history) with its
+    /// messages. Add the result with [`Conversation::append`].
+    pub fn with_conversation(self, conversation: &'a Conversation) -> Self {
+        self.with_history(&conversation.messages)
+    }
+
     /// Uses this model instead of the agent's model.
     pub fn with_model(mut self, model: impl Into<String>) -> Self {
         self.options.model = Some(model.into());
@@ -279,7 +287,7 @@ where
         let resolved = self.resolve();
         Box::pin(async move {
             let (run, history, prompt) = resolved?;
-            finish(run_loop::<D>(run, history, prompt, false)).await
+            finish(run_loop::<D>(run, history, RunProgress::new(prompt), false)).await
         })
     }
 }
@@ -295,7 +303,9 @@ where
         let resolved = self.resolve();
         Box::pin(async move {
             let (run, history, prompt) = resolved?;
-            Ok(AgentStream::new(run_loop::<D>(run, history, prompt, true)))
+            let progress = RunProgress::new(prompt);
+            let events = run_loop::<D>(run, history, progress.clone(), true);
+            Ok(AgentStream::new(events, progress))
         })
     }
 }

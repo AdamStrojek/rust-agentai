@@ -1,6 +1,7 @@
 //! Streaming a run: [`AgentEvent`] and [`AgentStream`].
 
 use super::core::finish;
+use super::progress::RunProgress;
 use super::{AgentError, AgentResult};
 use crate::listener::{AsyncEventListener, EventListener, Printer, RunEvent};
 use crate::message::ToolCall;
@@ -49,7 +50,8 @@ pub enum AgentEvent<D> {
 ///
 /// It is `Send + 'static`: you can move it into a spawned task or return it from a web handler,
 /// for example as server-sent events. An error ends the stream. Dropping the stream cancels the
-/// run; your history is not changed by a cancelled or failed run.
+/// run; your history is not changed by a cancelled or failed run. To keep what such a run has
+/// produced, take its [`progress`](AgentStream::progress) first.
 ///
 /// Read it with [`StreamExt`](futures_util::StreamExt), pass it to an
 /// [`EventListener`](crate::listener::EventListener) with [`listen`](AgentStream::listen), write it
@@ -59,15 +61,49 @@ pub enum AgentEvent<D> {
 #[must_use = "streams do nothing unless polled"]
 pub struct AgentStream<D> {
     inner: Pin<Box<dyn Stream<Item = Result<AgentEvent<D>, AgentError>> + Send>>,
+    progress: RunProgress,
 }
 
 impl<D> AgentStream<D> {
     pub(super) fn new(
         inner: impl Stream<Item = Result<AgentEvent<D>, AgentError>> + Send + 'static,
+        progress: RunProgress,
     ) -> Self {
         Self {
             inner: Box::pin(inner),
+            progress,
         }
+    }
+
+    /// A handle to what the run has produced so far, to keep a run that you stop or that fails.
+    ///
+    /// Take it before you pass the stream to [`listen`](AgentStream::listen) or
+    /// [`print_to`](AgentStream::print_to). Continue a stopped run with a new prompt, for example
+    /// "go on".
+    ///
+    /// ```no_run
+    /// use agentai::{Agent, Conversation};
+    ///
+    /// # async fn example(
+    /// #     agent: Agent,
+    /// #     mut conversation: Conversation,
+    /// #     stop_button: impl std::future::Future<Output = ()>,
+    /// # ) -> Result<(), agentai::AgentError> {
+    /// let stream = agent
+    ///     .run_stream::<String>("Tell me a story")
+    ///     .with_conversation(&conversation)
+    ///     .await?;
+    /// let progress = stream.progress();
+    ///
+    /// tokio::select! {
+    ///     result = stream.print_to(std::io::stdout()) => conversation.append(&result?),
+    ///     _ = stop_button => conversation.append_interrupted(&progress),
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn progress(&self) -> RunProgress {
+        self.progress.clone()
     }
 
     /// Reads the remaining events and returns the result of the run.

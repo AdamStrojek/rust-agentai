@@ -157,9 +157,9 @@ impl Message {
     /// Only remove it from finished turns: during a tool loop, Anthropic and Gemini need the
     /// reasoning back unchanged.
     ///
-    /// Anthropic also rejects a stored history whose thinking was created with another system
-    /// prompt or other tools. After changing them, remove the reasoning once and save the
-    /// history again:
+    /// The agent of `agentai` already leaves out thinking that a Claude model would not accept any
+    /// more, for example after a new system prompt. Use this to delete the reasoning from a
+    /// stored history for good:
     ///
     /// ```rust
     /// # use agentai_core::message::Message;
@@ -171,6 +171,7 @@ impl Message {
     ///     .collect();
     /// ```
     pub fn without_reasoning(mut self) -> Self {
+        self.thinking_stamp = None;
         self.parts.retain(|part| {
             !matches!(
                 part,
@@ -218,7 +219,7 @@ fn media_placeholder(media: &Media) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::{ToolCall, ToolOutput, ToolResponse};
+    use crate::message::{ThinkingStamp, ToolCall, ToolOutput, ToolResponse};
     use serde_json::json;
 
     fn image() -> Media {
@@ -319,5 +320,15 @@ mod tests {
             .with_reasoning(true)
             .prune(&history);
         assert_eq!(pruned, history);
+    }
+
+    #[test]
+    fn without_reasoning_clears_the_stamp() {
+        let message = Message::new(
+            Role::Assistant,
+            vec![Part::Reasoning("r".into()), Part::Text("a".into())],
+        )
+        .with_thinking_stamp(Some(ThinkingStamp::new("p", None)));
+        assert_eq!(message.without_reasoning(), Message::assistant("a"));
     }
 }

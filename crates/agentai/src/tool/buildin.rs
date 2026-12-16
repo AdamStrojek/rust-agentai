@@ -13,7 +13,7 @@ use crate::tool::{Tool, ToolBox, ToolError, ToolResult, toolbox};
 use time::format_description::well_known::{Iso8601, Rfc3339};
 use time::macros::format_description;
 use time::{Date, OffsetDateTime, Time};
-use time_tz::{OffsetDateTimeExt, timezones};
+use time_tz::{ToTimezone, timezones};
 
 /// # Current Date and Time Toolbox
 ///

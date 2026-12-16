@@ -24,7 +24,12 @@ impl RunBudget {
         // The `provider::` prefix of genai model names is not part of the price table names
         let model = model.rsplit_once("::").map_or(model, |(_, name)| name);
         let prices = prices.unwrap_or_else(|| PriceTable::builtin());
-        let price = prices.require(model).map_err(AgentError::Budget)?.clone();
+        let mut price = prices.require(model).map_err(AgentError::Budget)?.clone();
+        // `cost_usage` refuses cached tokens without their own price, but a completed call has to
+        // be booked: charge them as plain input
+        let input = price.input_per_million;
+        price.cache_read_per_million.get_or_insert(input);
+        price.cache_write_per_million.get_or_insert(input);
         Ok(Self {
             budget,
             price,
@@ -53,11 +58,7 @@ impl RunBudget {
 
     /// Books the cost of one model call, even past the limit (the call has been made), and
     /// returns it in USD.
-    ///
-    /// Fails with [`BudgetError::CachePriceMissing`] when the call read from or wrote to the
-    /// prompt cache and the model's price has no rate for that, instead of billing those tokens
-    /// as plain input.
-    pub(super) fn charge(&self, usage: &Usage) -> Result<f64, AgentError> {
+    pub(super) fn charge(&self, usage: &Usage) -> f64 {
         let usage = llm_budget::Usage {
             input_tokens: usage.input_tokens,
             cached_input_tokens: usage.cached_input_tokens,
@@ -67,7 +68,10 @@ impl RunBudget {
         let context = ChargeContext::new()
             .model(self.model.clone())
             .tokens(usage.input_tokens, usage.output_tokens);
-        let cost = self.price.cost_usage(&usage).map_err(AgentError::Budget)?;
-        Ok(self.budget.charge_usd_force(cost, context).recorded_usd)
+        let cost = self
+            .price
+            .cost_usage(&usage)
+            .unwrap_or_else(|_| self.price.cost(usage.input_tokens, usage.output_tokens));
+        self.budget.charge_usd_force(cost, context).recorded_usd
     }
 }

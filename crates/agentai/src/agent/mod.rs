@@ -8,6 +8,7 @@
 //!
 //! To read more about tool look into [crate::tool]
 
+use crate::conversation::{Conversation, ConversationCheck};
 use crate::history::{HistoryError, HistoryProcessor};
 use crate::prompt::IntoPrompt;
 use crate::tool::{ToolBox, ToolError};
@@ -19,10 +20,13 @@ use thiserror::Error;
 mod budget;
 mod core;
 mod model;
+mod progress;
 mod request;
 mod stream;
+mod thinking;
 
 pub use model::{ChatOptions, ReasoningEffort, StopReason, ToolChoice, Usage};
+pub use progress::RunProgress;
 pub use request::{AgentRequest, AgentResult, Complete, RunOptions, Streaming};
 pub use stream::{AgentEvent, AgentStream};
 
@@ -135,6 +139,15 @@ impl LlmError {
 }
 
 impl LlmError {
+    /// The provider closed the stream before the end of the answer.
+    pub(crate) fn incomplete_stream() -> Self {
+        Self {
+            status: None,
+            transient: true,
+            source: "the stream ended before the answer was complete".into(),
+        }
+    }
+
     pub(crate) fn from_genai(err: genai::Error) -> Self {
         let status = err.status().map(|status| status.as_u16());
         let transient = match status {
@@ -164,9 +177,10 @@ pub const DEFAULT_MAX_ITERATIONS: usize = 5;
 ///
 /// An agent is configuration only: the LLM client, the system prompt, the default model and
 /// toolbox, how many model calls one run may make, and the [`ChatOptions`] sent with every
-/// request. It does not keep the conversation. You own the history, pass it to
-/// [`AgentRequest::with_history`] and append [`AgentResult::new_messages`] to it, so one agent can
-/// serve many conversations at once. Cloning an agent is cheap.
+/// request. It does not keep the conversation. You own it, as a [`Conversation`] passed to
+/// [`AgentRequest::with_conversation`] or as plain messages passed to
+/// [`AgentRequest::with_history`], so one agent can serve many conversations at once. Cloning an
+/// agent is cheap.
 ///
 /// ```no_run
 /// use agentai::{Agent, ChatOptions, ReasoningEffort};
@@ -320,9 +334,10 @@ impl Agent {
 
     /// Sets the system prompt sent with every request. An empty system prompt is not sent.
     ///
-    /// Anthropic rejects a history whose thinking was created with another system prompt:
-    /// after changing it, remove the reasoning from stored histories once with
-    /// [`Message::without_reasoning`](crate::Message::without_reasoning).
+    /// Stored conversations go on working with a new system prompt. Claude models do not accept
+    /// thinking created with another one, so the agent leaves it out of the request; see
+    /// [`check_conversation`](Agent::check_conversation). Put values that change on every turn,
+    /// for example the time, in the user message instead.
     pub fn with_system(mut self, system: impl Into<String>) -> Self {
         self.system = system.into().trim().to_string();
         self
@@ -483,18 +498,24 @@ impl Agent {
     /// streams the run instead.
     ///
     /// ```no_run
-    /// use agentai::{Agent, Message, AgentResult};
+    /// use agentai::{Agent, AgentResult, Conversation};
     ///
     /// # async fn example(agent: Agent) -> Result<(), agentai::AgentError> {
-    /// let mut history: Vec<Message> = Vec::new();
+    /// let mut conversation = Conversation::default();
     ///
-    /// let result: AgentResult<String> = agent.run("Why is the sky blue?").with_history(&history).await?;
+    /// let result: AgentResult<String> = agent
+    ///     .run("Why is the sky blue?")
+    ///     .with_conversation(&conversation)
+    ///     .await?;
     /// println!("{}", result.answer);
-    /// history.extend(result.new_messages);
+    /// conversation.append(&result);
     ///
-    /// let result: AgentResult<String> = agent.run("And why is it red at sunset?").with_history(&history).await?;
+    /// let result: AgentResult<String> = agent
+    ///     .run("And why is it red at sunset?")
+    ///     .with_conversation(&conversation)
+    ///     .await?;
     /// println!("{}", result.answer);
-    /// history.extend(result.new_messages);
+    /// conversation.append(&result);
     /// # Ok(())
     /// # }
     /// ```
@@ -554,6 +575,64 @@ impl Agent {
     /// ```
     pub fn run_stream<D>(&self, prompt: impl IntoPrompt) -> AgentRequest<'_, D, Streaming> {
         AgentRequest::new(self, prompt.into_prompt())
+    }
+
+    /// Tells how much of the thinking in `conversation` a run with `options` would still send.
+    ///
+    /// Claude models accept their earlier thinking only after the same system prompt, tools and
+    /// messages. A run leaves the rest out by itself, so you do not have to call this; use it to
+    /// see what changing the agent costs, or to decide whether to start a new conversation.
+    /// For other models nothing is stale.
+    ///
+    /// The model is not called. The history processors run, so one that asks a model for a
+    /// summary does that here too.
+    ///
+    /// ```no_run
+    /// use agentai::{Agent, Conversation, RunOptions};
+    ///
+    /// # async fn example(agent: Agent, conversation: Conversation) -> Result<(), agentai::AgentError> {
+    /// let check = agent.check_conversation(&conversation, &RunOptions::default()).await?;
+    /// if !check.is_clean() {
+    ///     println!("{} answers lose their thinking", check.stale);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`MissingModel`](AgentError::MissingModel), [`Llm`](AgentError::Llm) when the provider of
+    /// the model cannot be resolved, [`History`](AgentError::History) and
+    /// [`Tool`](AgentError::Tool) when a processor or the tool definitions fail.
+    pub async fn check_conversation(
+        &self,
+        conversation: &Conversation,
+        options: &RunOptions,
+    ) -> Result<ConversationCheck, AgentError> {
+        let model = options
+            .model
+            .as_ref()
+            .or(self.model.as_ref())
+            .ok_or(AgentError::MissingModel)?;
+        let is_checked = core::is_checked_model(&self.client, model).await?;
+        let tools = core::tool_definitions(options.toolbox.as_ref().or(self.toolbox.as_ref()))?;
+        let messages =
+            core::process_history(&self.history_processors, conversation.messages.clone()).await?;
+        if !is_checked {
+            let valid = messages
+                .iter()
+                .filter(|m| thinking::has_thinking(m))
+                .count();
+            return Ok(ConversationCheck::new(valid, 0));
+        }
+        let chat_options = options.chat_options.as_ref().unwrap_or(&self.chat_options);
+        let prepared = thinking::prepare(
+            &self.system,
+            tools.as_deref().unwrap_or_default(),
+            chat_options.extra_body.as_ref(),
+            messages,
+        );
+        Ok(ConversationCheck::new(prepared.valid, prepared.stale))
     }
 }
 
