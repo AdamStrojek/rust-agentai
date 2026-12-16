@@ -25,6 +25,7 @@ pub(super) struct ResolvedRun {
     pub(super) toolbox: Option<Arc<dyn ToolBox>>,
     pub(super) max_iterations: usize,
     pub(super) chat_options: ChatOptions,
+    pub(super) prompt_cache: Option<super::cache::PromptCache>,
     pub(super) history_processors: Vec<Arc<dyn HistoryProcessor>>,
     /// JSON schema of the answer for structured output, `None` for a text answer
     pub(super) response_format: Option<JsonSpec>,
@@ -94,6 +95,21 @@ where
             Vec::new()
         };
 
+        // Resolve the adapter once, so the cache markers follow the API the client actually
+        // speaks, even when a custom resolver routes a `claude-*` model elsewhere. Without
+        // caching no marker depends on the adapter, so the resolver is not called.
+        let is_anthropic = if run.prompt_cache.is_some() {
+            run.client
+                .resolve_service_target(run.model.clone())
+                .await
+                .map(|target| target.model.adapter_kind == genai::adapter::AdapterKind::Anthropic)
+                // On failure the system prompt stays unmarked; other adapters would
+                // ignore the markers anyway
+                .unwrap_or(false)
+        } else {
+            false
+        };
+
         for iteration in 0..run.max_iterations {
             debug!("Agent iteration: {iteration}");
             let new_messages = {
@@ -142,11 +158,19 @@ where
                 messages_into_genai(messages)
             };
             let mut chat_req = ChatRequest::from_messages(messages);
-            if !run.system.is_empty() {
-                chat_req = chat_req.with_system(run.system.clone());
-            }
             if let Some(tools) = tools {
                 chat_req = chat_req.with_tools(tools.into_iter().map(Tool::into_genai));
+            }
+            // The tools are set first so the cache markers can land on the last tool
+            match &run.prompt_cache {
+                Some(cache) => {
+                    super::cache::apply_cache_breakpoints(&mut chat_req, &run.system, cache, is_anthropic)
+                }
+                None => {
+                    if !run.system.is_empty() {
+                        chat_req = chat_req.with_system(run.system.clone());
+                    }
+                }
             }
 
             let mut step = if streaming {

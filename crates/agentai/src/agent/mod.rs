@@ -18,6 +18,7 @@ use thiserror::Error;
 
 #[cfg(feature = "budget")]
 mod budget;
+mod cache;
 mod core;
 mod model;
 mod progress;
@@ -25,6 +26,7 @@ mod request;
 mod stream;
 mod thinking;
 
+pub use cache::{CacheTtl, PromptCache};
 pub use model::{ChatOptions, ReasoningEffort, StopReason, ToolChoice, Usage};
 pub use progress::RunProgress;
 pub use request::{AgentRequest, AgentResult, Complete, RunOptions, Streaming};
@@ -223,6 +225,9 @@ pub struct Agent {
     /// Options sent with every request
     chat_options: ChatOptions,
 
+    /// Prompt caching for every request, off by default
+    prompt_cache: Option<cache::PromptCache>,
+
     /// Dollar limit that every model call is charged to
     #[cfg(feature = "budget")]
     budget: Option<Arc<llm_budget::AgentBudget>>,
@@ -322,6 +327,7 @@ impl Agent {
             toolbox: None,
             max_iterations: DEFAULT_MAX_ITERATIONS,
             chat_options: ChatOptions::default(),
+            prompt_cache: None,
             #[cfg(feature = "budget")]
             budget: None,
             #[cfg(feature = "budget")]
@@ -381,6 +387,13 @@ impl Agent {
     /// format itself.
     pub fn with_chat_options(mut self, chat_options: ChatOptions) -> Self {
         self.chat_options = chat_options;
+        self
+    }
+
+    /// Turns prompt caching on for every run of this agent, unless the run replaces it with
+    /// [`AgentRequest::with_prompt_cache`]. Off by default. See [`PromptCache`].
+    pub fn with_prompt_cache(mut self, prompt_cache: PromptCache) -> Self {
+        self.prompt_cache = Some(prompt_cache);
         self
     }
 

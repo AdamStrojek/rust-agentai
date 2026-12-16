@@ -3,7 +3,7 @@
 use super::core::{ResolvedRun, finish, response_format, run_loop};
 use super::progress::RunProgress;
 use super::stream::AgentStream;
-use super::{Agent, AgentError, ChatOptions, StopReason, Usage};
+use super::{Agent, AgentError, ChatOptions, PromptCache, StopReason, Usage};
 use crate::conversation::Conversation;
 use crate::message::Message;
 use crate::prompt::Prompt;
@@ -44,6 +44,8 @@ pub struct RunOptions {
     /// Options to send instead of [`Agent::with_chat_options`]. They replace the agent's
     /// options as a whole, they are not merged with them.
     pub chat_options: Option<ChatOptions>,
+    /// Prompt caching to use instead of [`Agent::with_prompt_cache`].
+    pub prompt_cache: Option<PromptCache>,
     /// Handles of deferred tasks from earlier runs that may finish before or during this run.
     pub deferred_tasks: Vec<DeferredTaskHandle>,
 }
@@ -78,6 +80,12 @@ impl RunOptions {
         self
     }
 
+    /// Sets the [`PromptCache`] for the run.
+    pub fn with_prompt_cache(mut self, prompt_cache: PromptCache) -> Self {
+        self.prompt_cache = Some(prompt_cache);
+        self
+    }
+
     /// Passes [`DeferredTaskHandle`]s from an earlier run so this run can notify the model
     /// when they finish.
     pub fn with_deferred_tasks(
@@ -98,6 +106,7 @@ impl RunOptions {
             toolbox: other.toolbox.or(self.toolbox),
             max_iterations: other.max_iterations.or(self.max_iterations),
             chat_options: other.chat_options.or(self.chat_options),
+            prompt_cache: other.prompt_cache.or(self.prompt_cache),
             deferred_tasks: self.deferred_tasks,
         }
     }
@@ -217,6 +226,12 @@ impl<'a, D, M> AgentRequest<'a, D, M> {
         self
     }
 
+    /// Uses this [`PromptCache`] instead of the agent's.
+    pub fn with_prompt_cache(mut self, prompt_cache: PromptCache) -> Self {
+        self.options.prompt_cache = Some(prompt_cache);
+        self
+    }
+
     /// Passes [`DeferredTaskHandle`]s from an earlier run so this run can notify the model
     /// when they finish.
     pub fn with_deferred_tasks(
@@ -262,6 +277,7 @@ impl<'a, D, M> AgentRequest<'a, D, M> {
             chat_options: options
                 .chat_options
                 .unwrap_or_else(|| agent.chat_options.clone()),
+            prompt_cache: options.prompt_cache.or(agent.prompt_cache),
             history_processors: agent.history_processors.clone(),
             response_format: if is_answer_string {
                 None
