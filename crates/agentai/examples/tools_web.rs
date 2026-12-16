@@ -52,11 +52,10 @@ async fn main() -> Result<()> {
 #[allow(dead_code)]
 #[derive(Deserialize, JsonSchema, Debug)]
 struct Answer {
-    // It is always good idea to include thinking field for LLM's debugging
-    /// In this field provide your thinking steps
-    #[serde(rename = "_thinking")]
-    thinking: String,
-
-    /// In this field provide answer
+    /// The answer
     answer: String,
+
+    // Ask for a short explanation, not for the model's thinking: Claude models refuse that
+    /// Why this is the answer, in one or two sentences
+    explanation: String,
 }

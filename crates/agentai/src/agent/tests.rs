@@ -2668,3 +2668,23 @@ async fn an_answer_that_ends_too_early_is_an_error_and_can_be_kept() {
         [Message::user("question"), Message::assistant("Hel")]
     );
 }
+
+#[tokio::test]
+async fn a_refusal_without_an_answer_is_an_error_and_not_asked_again() {
+    // Anthropic bills some refusals, so asking again costs money and gives the same answer
+    let llm = MockLlm::start(vec![
+        anthropic_reply(json!([]), "refusal"),
+        anthropic_stream(&[], "refusal"),
+    ])
+    .await;
+    let agent = llm.anthropic_agent();
+
+    let error = agent.run::<String>("question").await.unwrap_err();
+    assert!(matches!(error, AgentError::ContentFilter), "{error:?}");
+    let stream = agent.run_stream::<String>("question").await.unwrap();
+    let error = stream.finish().await.unwrap_err();
+    assert!(matches!(error, AgentError::ContentFilter), "{error:?}");
+
+    assert!(!error.is_transient());
+    assert_eq!(llm.requests().len(), 2);
+}

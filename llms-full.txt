@@ -244,6 +244,7 @@ A run returns `AgentError` (`agentai::AgentError`, `#[non_exhaustive]`, built wi
 - `Schema(String)`: the JSON schema of `D` could not be generated or is not an object.
 - `InvalidAnswer { raw, source }`: the final answer could not be parsed into `D`; `raw` is the text of the model.
 - `MaxTokens { raw }`: a reply was cut off by the token limit; `raw` is the truncated text (empty when the reply had only reasoning or tool calls, which are not run).
+- `ContentFilter`: the model refused to answer, or a content filter blocked the answer, and there is no text. It is not asked again; change the prompt.
 - `MaxIterationsReached(usize)`: no final answer after that many rounds.
 - `Tool { tool, source }`: a tool failed with a fatal `ToolError`.
 - `EmptyPrompt`: the prompt is empty or only whitespace and no finished background task has to be reported.
@@ -298,12 +299,11 @@ use serde::Deserialize;
 
 #[derive(Deserialize, JsonSchema, Debug)]
 struct Answer {
-    /// In this field provide your thinking steps
-    #[serde(rename = "_thinking")]
-    thinking: String,
-
-    /// In this field provide answer
+    /// The answer
     answer: String,
+
+    /// Why this is the answer, in one or two sentences
+    explanation: String,
 }
 
 let result: AgentResult<Answer> = agent.run("Why is the sky blue?").await?;
@@ -313,7 +313,7 @@ println!("{}", result.answer.answer);
 Tips:
 
 - Doc comments on fields become field descriptions in the schema, and the model reads them as instructions.
-- A first field for reasoning (here `_thinking`) tends to give better answers and helps debugging.
+- Do not ask for the model's thinking or step-by-step reasoning in a field: Claude models refuse it (`AgentError::ContentFilter`), and such refusals are billed. Ask for a short explanation instead.
 - The model and provider must support JSON-schema response formats. If the reply does not match the type, the run returns `AgentError::InvalidAnswer`.
 
 ## Tools

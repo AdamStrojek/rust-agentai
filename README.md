@@ -55,6 +55,9 @@ This library is under heavy development. The interface may change at any time wi
   keeps the prompt, the finished steps and the text written so far, ready to be continued.
 - **Broken streams are errors**: a stream the provider closes before the answer is complete now ends with
   a transient `AgentError::Llm`; before, the model was silently asked again.
+- **Refusals are errors**: when the model refuses without writing an answer, the run ends with
+  `AgentError::ContentFilter` instead of asking up to five times. Claude models now refuse structured
+  answers with a field for their thinking, which our examples used: ask for a short explanation instead.
 - **Newer prices for budgets**: the `budget` feature uses `llm-budget` 0.11.
 
 **Breaking changes**: with the `budget` feature, `agentai::llm_budget` is version 0.11, where `ModelPrice`
