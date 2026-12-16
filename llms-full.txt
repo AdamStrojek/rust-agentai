@@ -305,7 +305,7 @@ let agent = Agent::new("claude-sonnet-4-5", "You are a useful assistant")?
 - Provider behaviour: Anthropic honours all the markers (5m and 1h TTLs) but caches only above a minimum prompt size, 512 to 4096 tokens depending on the model, and silently skips caching below it; OpenAI models that require explicit caching (gpt-5.6 and newer) get the message markers with a fixed 30m TTL; every other provider ignores the markers, so setting it is harmless there.
 - Do not set `cache_control` yourself through `ChatOptions::with_extra_body`: the combination exceeds Anthropic's four-breakpoint limit and the request fails.
 - A run can replace the agent's setting with `.with_prompt_cache(cache)` on the `AgentRequest` builder or in `RunOptions`. It is independent of `ChatOptions`, so a per-run `with_chat_options` override cannot lose it.
-- The provider adapter is resolved once per run, so the markers follow the API the client actually speaks (custom resolvers set via `from_client` are respected), not the model name. If the adapter cannot be resolved, no markers are placed and the run continues uncached rather than failing.
+- The provider adapter is resolved once per run, so the markers follow the API the client actually speaks (custom resolvers set via `from_client` are respected), not the model name. A failed resolution never fails the run: it treats the adapter as non-Anthropic, so the system prompt stays unmarked on the request (and no tool is marked while a system prompt exists) while the message markers, and the last tool when there is no system prompt, are still placed.
 
 ## Structured output
 
